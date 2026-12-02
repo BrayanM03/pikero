@@ -608,4 +608,9 @@ $(document).ready(function () {
       },
     ],
   });
+
+  const ticket = Number(new URLSearchParams(window.location.search).get("ticket"));
+  if (Number.isSafeInteger(ticket) && ticket > 0) {
+    verDetalleVenta(ticket);
+  }
 });

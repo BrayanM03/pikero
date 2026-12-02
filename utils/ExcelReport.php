@@ -2,7 +2,7 @@
 ini_set('display_errors', '0');
 
 class ExcelReport {
-    public static function download(string $module, array $report): void {
+    public static function download(string $module, array $report, ?string $filename = null): void {
         if (empty($report['rows'])) {
             http_response_code(404);
             header('Content-Type: application/json; charset=utf-8');
@@ -36,7 +36,7 @@ class ExcelReport {
             $rows[] = $cells;
         }
 
-        $numericKeys = ['id', 'id_producto', 'total', 'saldo_pendiente', 'existencia', 'minimo', 'cantidad', 'existencia_antes', 'existencia_despues', 'precio_compra', 'precio_venta'];
+        $numericKeys = ['id', 'id_producto', 'total', 'total_pagado', 'saldo_pendiente', 'existencia', 'minimo', 'cantidad', 'existencia_antes', 'existencia_despues', 'precio_compra', 'precio_venta'];
         $sheetRows = [];
         $sheetRows[] = self::rowXml(1, $headers, []);
         foreach ($rows as $index => $row) {
@@ -51,7 +51,7 @@ class ExcelReport {
 
         $workbook = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             . '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Reporte" sheetId="1" r:id="rId1"/></sheets></workbook>';
-        $filename = sprintf('%s_%s_a_%s.xlsx', $module, $_POST['fecha_inicio'] ?? '', $_POST['fecha_fin'] ?? '');
+        $filename ??= sprintf('%s_%s_a_%s.xlsx', $module, $_POST['fecha_inicio'] ?? '', $_POST['fecha_fin'] ?? '');
         $filename = preg_replace('/[^A-Za-z0-9_.-]/', '_', $filename);
         $temporary = tempnam(sys_get_temp_dir(), 'pikero_report_');
         $zip = new ZipArchive();

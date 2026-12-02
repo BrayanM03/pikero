@@ -42,8 +42,7 @@ $margen         = $ventas_periodo > 0 ? ($utilidad_bruta / $ventas_periodo) * 10
 
 $cred_total     = $num($resumen_panel['creditos_pendientes'] ?? 0);
 $cred_vencido   = $num($resumen_panel['creditos_vencidos'] ?? 0);
-$cred_por_venc  = max($cred_total - $cred_vencido, 0);
-$cred_clientes  = (int)($resumen_panel['creditos_clientes'] ?? 0);
+$puede_ver_creditos = !empty($controller_permiso->verificarPermiso(2, CPERMISO::VER_VENTAS->value)['estatus']);
 $abonos_hoy     = $num($resumen_panel['abonos_hoy'] ?? 0);
 
 /* Formas de pago: ['efectivo'=>0,'tarjeta'=>0,'transferencia'=>0,'credito'=>0] */
@@ -370,7 +369,11 @@ button.pk-card{ cursor:pointer; font:inherit; }
                         </div>
 
                         <div class="col-xl-3 col-md-6">
-                            <button type="button" class="pk-card pk-clickable pk-a-amber" data-bs-toggle="modal" data-bs-target="#modal-creditos">
+                            <?php if ($puede_ver_creditos): ?>
+                                <button type="button" class="pk-card pk-clickable pk-a-amber" id="abrir-creditos" aria-haspopup="dialog">
+                            <?php else: ?>
+                                <div class="pk-card pk-a-amber">
+                            <?php endif; ?>
                                 <div class="d-flex justify-content-between align-items-start gap-2">
                                     <div>
                                         <p class="pk-label">Saldo pendiente actual</p>
@@ -380,9 +383,15 @@ button.pk-card{ cursor:pointer; font:inherit; }
                                 </div>
                                 <div class="pk-foot">
                                     <span class="pk-badge <?= $cred_vencido > 0 ? 'is-warn' : '' ?>"><?= $cred_vencido > 0 ? $money($cred_vencido) . ' vencido' : 'Sin vencidos' ?></span>
-                                    <span class="pk-more">Ver desglose <i data-feather="chevron-right"></i></span>
+                                    <?php if ($puede_ver_creditos): ?>
+                                        <span class="pk-more">Ver desglose <i data-feather="chevron-right"></i></span>
+                                    <?php endif; ?>
                                 </div>
-                            </button>
+                            <?php if ($puede_ver_creditos): ?>
+                                </button>
+                            <?php else: ?>
+                                </div>
+                            <?php endif; ?>
                         </div>
                     </div>
 
@@ -496,6 +505,37 @@ button.pk-card{ cursor:pointer; font:inherit; }
             </main>
         </div>
     </div>
+
+    <?php if ($puede_ver_creditos): ?>
+        <template id="creditos-contenido">
+            <div class="text-start">
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle">
+                        <thead>
+                            <tr>
+                                <th scope="col">Folio</th>
+                                <th scope="col">Cliente</th>
+                                <th scope="col" class="text-end">Total</th>
+                                <th scope="col" class="text-end">Pagado</th>
+                                <th scope="col" class="text-end">Saldo</th>
+                                <th scope="col">Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody id="creditos-filas"></tbody>
+                    </table>
+                </div>
+                <p id="creditos-estado" class="mb-0 small" role="status"></p>
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3">
+                    <a id="creditos-excel" class="btn btn-outline-success btn-sm"
+                       href="<?= BASE_URL ?>api/panel.php?tipo=creditos_excel" hidden>Descargar Excel</a>
+                    <nav aria-label="Paginación de créditos pendientes" class="d-flex gap-2">
+                        <button id="creditos-anterior" type="button" class="btn btn-outline-secondary btn-sm" disabled>Anterior</button>
+                        <button id="creditos-siguiente" type="button" class="btn btn-outline-secondary btn-sm" disabled>Siguiente</button>
+                    </nav>
+                </div>
+            </div>
+        </template>
+    <?php endif; ?>
 
     <?php include "vistas/general/scripts.php"; ?>
     <script src="<?php echo STATIC_URL; ?>js/panel/panel.js" type="module"></script>

@@ -4,6 +4,20 @@ require_once __DIR__ . '/../config/dates.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 
 class Panel {
+    private const CREDITOS_POR_PAGINA = 10;
+    private const CREDITOS = "
+        SELECT v.id, v.id_cliente, v.folio, v.total, v.estatus,
+               COALESCE((
+                   SELECT SUM(a.monto)
+                   FROM abonos_venta a
+                   WHERE a.id_venta = v.id AND a.id_ferreteria = v.id_ferreteria
+                     AND a.id_sucursal = v.id_sucursal
+               ), 0) AS total_pagado
+        FROM ventas v
+        WHERE v.id_ferreteria = ? AND v.id_sucursal = ?
+          AND v.tipo_venta = 'credito' AND v.estatus NOT IN (0, 4)
+    ";
+
     private Database $db;
     private ?int $id_ferreteria;
     private ?int $id_sucursal;
@@ -76,9 +90,13 @@ class Panel {
             [...$tenant, (int)$cajas[0]['id']]
         );
 
+        $creditos = $this->resumenCreditos();
+
         return [
             'estatus' => true,
             'data' => [
+                'creditos_pendientes' => (float)$creditos['saldo'],
+                'creditos_vencidos' => (float)$creditos['vencido'],
                 'periodo' => $rango['periodo'],
                 'inicio_periodo' => $rango['inicio'],
                 'fin_periodo' => $rango['fin'],
@@ -98,6 +116,41 @@ class Panel {
                 'caja' => $cajas[0] ?? null
             ]
         ];
+    }
+
+    private function resumenCreditos(): array {
+        return $this->db->select(
+            "SELECT COUNT(*) AS cantidad,
+                    COALESCE(SUM(total - total_pagado), 0) AS saldo,
+                    COALESCE(SUM(CASE WHEN estatus = 5 THEN total - total_pagado ELSE 0 END), 0) AS vencido
+             FROM (" . self::CREDITOS . ") credito
+             WHERE total > total_pagado",
+            [$this->id_ferreteria, $this->id_sucursal]
+        )[0];
+    }
+
+    public function creditosPendientes(?int $pagina = null): array {
+        $limite = '';
+        $paginas = 1;
+        if ($pagina !== null) {
+            $cantidad = (int)$this->resumenCreditos()['cantidad'];
+            $paginas = max(1, (int)ceil($cantidad / self::CREDITOS_POR_PAGINA));
+            $pagina = max(1, min($pagina, $paginas));
+            $desplazamiento = ($pagina - 1) * self::CREDITOS_POR_PAGINA;
+            $limite = ' LIMIT ' . self::CREDITOS_POR_PAGINA . ' OFFSET ' . $desplazamiento;
+        }
+
+        $items = $this->db->select(
+            "SELECT credito.id, credito.folio, COALESCE(c.nombre, 'Público en general') AS cliente,
+                    credito.total, credito.total_pagado, credito.total - credito.total_pagado AS saldo_pendiente
+             FROM (" . self::CREDITOS . ") credito
+             LEFT JOIN clientes c ON c.id = credito.id_cliente AND c.id_ferreteria = ?
+             WHERE credito.total > credito.total_pagado
+             ORDER BY credito.id DESC" . $limite,
+            [$this->id_ferreteria, $this->id_sucursal, $this->id_ferreteria]
+        );
+
+        return ['items' => $items, 'pagina' => $pagina, 'paginas' => $paginas];
     }
 
     public function grafica(array $filtros): array {

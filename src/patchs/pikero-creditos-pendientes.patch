@@ -1,0 +1,441 @@
+diff --git a/api/panel.php b/api/panel.php
+index 9ae2e4a..444b358 100644
+--- a/api/panel.php
++++ b/api/panel.php
+@@ -19,5 +19,38 @@ if ($tipo === 'grafica') {
+     exit;
+ }
+ 
++if (in_array($tipo, ['creditos_pendientes', 'creditos_excel'], true)) {
++    require_once __DIR__ . '/../models/Permiso.php';
++    require_once __DIR__ . '/../config/permisos-enum.php';
++    $permiso = (new Permiso())->verificarPermiso(
++        $_SESSION['id_rol'] ?? 0, $_SESSION['id'], CPERMISO::VER_VENTAS->value
++    );
++    if (empty($permiso['estatus'])) {
++        http_response_code(403);
++        echo json_encode(['estatus' => false, 'mensaje' => 'No tienes permiso para consultar ventas']);
++        exit;
++    }
++
++    header('Cache-Control: private, no-store');
++    if ($tipo === 'creditos_excel') {
++        require_once __DIR__ . '/../utils/ExcelReport.php';
++        ExcelReport::download('creditos_pendientes', [
++            'columns' => [
++                'folio' => 'Folio',
++                'cliente' => 'Cliente',
++                'total' => 'Total',
++                'total_pagado' => 'Pagado',
++                'saldo_pendiente' => 'Saldo pendiente'
++            ],
++            'rows' => $panel->creditosPendientes()['items']
++        ], 'creditos_pendientes_' . date('Y-m-d') . '.xlsx');
++        exit;
++    }
++
++    $pagina = filter_var($_GET['pagina'] ?? 1, FILTER_VALIDATE_INT) ?: 1;
++    echo json_encode(['estatus' => true, 'data' => $panel->creditosPendientes($pagina)], JSON_UNESCAPED_UNICODE);
++    exit;
++}
++
+ http_response_code(400);
+ echo json_encode(['estatus' => false, 'mensaje' => 'Consulta no válida']);
+\ No newline at end of file
+diff --git a/models/Panel.php b/models/Panel.php
+index 7be47a1..46d2d17 100644
+--- a/models/Panel.php
++++ b/models/Panel.php
+@@ -4,6 +4,20 @@ require_once __DIR__ . '/../config/dates.php';
+ require_once __DIR__ . '/../utils/Tenant.php';
+ 
+ class Panel {
++    private const CREDITOS_POR_PAGINA = 10;
++    private const CREDITOS = "
++        SELECT v.id, v.id_cliente, v.folio, v.total, v.estatus,
++               COALESCE((
++                   SELECT SUM(a.monto)
++                   FROM abonos_venta a
++                   WHERE a.id_venta = v.id AND a.id_ferreteria = v.id_ferreteria
++                     AND a.id_sucursal = v.id_sucursal
++               ), 0) AS total_pagado
++        FROM ventas v
++        WHERE v.id_ferreteria = ? AND v.id_sucursal = ?
++          AND v.tipo_venta = 'credito' AND v.estatus NOT IN (0, 4)
++    ";
++
+     private Database $db;
+     private ?int $id_ferreteria;
+     private ?int $id_sucursal;
+@@ -76,9 +90,13 @@ class Panel {
+             [...$tenant, (int)$cajas[0]['id']]
+         );
+ 
++        $creditos = $this->resumenCreditos();
++
+         return [
+             'estatus' => true,
+             'data' => [
++                'creditos_pendientes' => (float)$creditos['saldo'],
++                'creditos_vencidos' => (float)$creditos['vencido'],
+                 'periodo' => $rango['periodo'],
+                 'inicio_periodo' => $rango['inicio'],
+                 'fin_periodo' => $rango['fin'],
+@@ -100,6 +118,41 @@ class Panel {
+         ];
+     }
+ 
++    private function resumenCreditos(): array {
++        return $this->db->select(
++            "SELECT COUNT(*) AS cantidad,
++                    COALESCE(SUM(total - total_pagado), 0) AS saldo,
++                    COALESCE(SUM(CASE WHEN estatus = 5 THEN total - total_pagado ELSE 0 END), 0) AS vencido
++             FROM (" . self::CREDITOS . ") credito
++             WHERE total > total_pagado",
++            [$this->id_ferreteria, $this->id_sucursal]
++        )[0];
++    }
++
++    public function creditosPendientes(?int $pagina = null): array {
++        $limite = '';
++        $paginas = 1;
++        if ($pagina !== null) {
++            $cantidad = (int)$this->resumenCreditos()['cantidad'];
++            $paginas = max(1, (int)ceil($cantidad / self::CREDITOS_POR_PAGINA));
++            $pagina = max(1, min($pagina, $paginas));
++            $desplazamiento = ($pagina - 1) * self::CREDITOS_POR_PAGINA;
++            $limite = ' LIMIT ' . self::CREDITOS_POR_PAGINA . ' OFFSET ' . $desplazamiento;
++        }
++
++        $items = $this->db->select(
++            "SELECT credito.id, credito.folio, COALESCE(c.nombre, 'Público en general') AS cliente,
++                    credito.total, credito.total_pagado, credito.total - credito.total_pagado AS saldo_pendiente
++             FROM (" . self::CREDITOS . ") credito
++             LEFT JOIN clientes c ON c.id = credito.id_cliente AND c.id_ferreteria = ?
++             WHERE credito.total > credito.total_pagado
++             ORDER BY credito.id DESC" . $limite,
++            [$this->id_ferreteria, $this->id_sucursal, $this->id_ferreteria]
++        );
++
++        return ['items' => $items, 'pagina' => $pagina, 'paginas' => $paginas];
++    }
++
+     public function grafica(array $filtros): array {
+         $rango = $this->resolverPeriodo($filtros);
+         if (!$rango['estatus']) {
+diff --git a/src/js/panel/panel.js b/src/js/panel/panel.js
+index 5a19cf4..02a9a69 100644
+--- a/src/js/panel/panel.js
++++ b/src/js/panel/panel.js
+@@ -99,9 +99,77 @@ function cargarGrafica() {
+     });
+ }
+ 
++function iniciarCreditosPendientes() {
++  const modal = document.getElementById('modal-creditos');
++  if (!modal) return;
++
++  const filas = document.getElementById('creditos-filas');
++  const estado = document.getElementById('creditos-estado');
++  const anterior = document.getElementById('creditos-anterior');
++  const siguiente = document.getElementById('creditos-siguiente');
++  const excel = document.getElementById('creditos-excel');
++  const moneda = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
++  let pagina = 1;
++  let paginas = 1;
++  let solicitud;
++
++  async function cargar(paginaSolicitada) {
++    solicitud?.abort();
++    solicitud = new AbortController();
++    const { signal } = solicitud;
++    anterior.disabled = true;
++    siguiente.disabled = true;
++    excel.hidden = true;
++    filas.replaceChildren();
++    estado.textContent = 'Cargando créditos pendientes…';
++
++    try {
++      const respuesta = await fetch(`${BASE_URL}api/panel.php?tipo=creditos_pendientes&pagina=${paginaSolicitada}`, { signal });
++      const resultado = await respuesta.json();
++      if (!respuesta.ok || !resultado.estatus) {
++        throw new Error(resultado.mensaje || 'No se pudieron cargar los créditos.');
++      }
++      if (signal.aborted) return;
++
++      const { items, pagina: paginaActual, paginas: paginasTotales } = resultado.data;
++      pagina = paginaActual;
++      paginas = paginasTotales;
++      for (const credito of items) {
++        const fila = filas.insertRow();
++        fila.insertCell().textContent = credito.folio;
++        fila.insertCell().textContent = credito.cliente;
++        for (const campo of ['total', 'total_pagado', 'saldo_pendiente']) {
++          const celda = fila.insertCell();
++          celda.classList.add('text-end', 'text-nowrap');
++          celda.textContent = moneda.format(credito[campo]);
++        }
++        const enlace = document.createElement('a');
++        enlace.href = `${BASE_URL}ventas?ticket=${encodeURIComponent(credito.id)}`;
++        enlace.target = '_blank';
++        enlace.rel = 'noopener';
++        enlace.className = 'btn btn-outline-primary btn-sm text-nowrap';
++        enlace.textContent = 'Ver ticket';
++        enlace.setAttribute('aria-label', `Ver ticket ${credito.folio} (abre en otra pestaña)`);
++        fila.insertCell().append(enlace);
++      }
++      estado.textContent = items.length ? `Página ${pagina} de ${paginas}` : 'No hay créditos pendientes.';
++      anterior.disabled = pagina <= 1;
++      siguiente.disabled = pagina >= paginas;
++      excel.hidden = items.length === 0;
++    } catch (error) {
++      if (!signal.aborted) estado.textContent = error.message;
++    }
++  }
++
++  modal.addEventListener('show.bs.modal', () => cargar(1));
++  anterior.addEventListener('click', () => cargar(pagina - 1));
++  siguiente.addEventListener('click', () => cargar(pagina + 1));
++}
++
+ document.addEventListener('DOMContentLoaded', () => {
+   const periodo = document.getElementById('panel-periodo');
+   periodo.addEventListener('change', mostrarFiltroPeriodo);
+   mostrarFiltroPeriodo();
+   cargarGrafica();
++  iniciarCreditosPendientes();
+ });
+\ No newline at end of file
+diff --git a/src/js/ventas/ventas.js b/src/js/ventas/ventas.js
+index b49485f..b2cf2b1 100644
+--- a/src/js/ventas/ventas.js
++++ b/src/js/ventas/ventas.js
+@@ -608,4 +608,9 @@ $(document).ready(function () {
+       },
+     ],
+   });
++
++  const ticket = Number(new URLSearchParams(window.location.search).get("ticket"));
++  if (Number.isSafeInteger(ticket) && ticket > 0) {
++    verDetalleVenta(ticket);
++  }
+ });
+diff --git a/src/panel.php b/src/panel.php
+index 806e3de..ee2cf58 100644
+--- a/src/panel.php
++++ b/src/panel.php
+@@ -42,8 +42,7 @@ $margen         = $ventas_periodo > 0 ? ($utilidad_bruta / $ventas_periodo) * 10
+ 
+ $cred_total     = $num($resumen_panel['creditos_pendientes'] ?? 0);
+ $cred_vencido   = $num($resumen_panel['creditos_vencidos'] ?? 0);
+-$cred_por_venc  = max($cred_total - $cred_vencido, 0);
+-$cred_clientes  = (int)($resumen_panel['creditos_clientes'] ?? 0);
++$puede_ver_creditos = !empty($controller_permiso->verificarPermiso(2, CPERMISO::VER_VENTAS->value)['estatus']);
+ $abonos_hoy     = $num($resumen_panel['abonos_hoy'] ?? 0);
+ 
+ /* Formas de pago: ['efectivo'=>0,'tarjeta'=>0,'transferencia'=>0,'credito'=>0] */
+@@ -370,7 +369,11 @@ button.pk-card{ cursor:pointer; font:inherit; }
+                         </div>
+ 
+                         <div class="col-xl-3 col-md-6">
+-                            <button type="button" class="pk-card pk-clickable pk-a-amber" data-bs-toggle="modal" data-bs-target="#modal-creditos">
++                            <?php if ($puede_ver_creditos): ?>
++                                <button type="button" class="pk-card pk-clickable pk-a-amber" data-bs-toggle="modal" data-bs-target="#modal-creditos">
++                            <?php else: ?>
++                                <div class="pk-card pk-a-amber">
++                            <?php endif; ?>
+                                 <div class="d-flex justify-content-between align-items-start gap-2">
+                                     <div>
+                                         <p class="pk-label">Saldo pendiente actual</p>
+@@ -380,9 +383,15 @@ button.pk-card{ cursor:pointer; font:inherit; }
+                                 </div>
+                                 <div class="pk-foot">
+                                     <span class="pk-badge <?= $cred_vencido > 0 ? 'is-warn' : '' ?>"><?= $cred_vencido > 0 ? $money($cred_vencido) . ' vencido' : 'Sin vencidos' ?></span>
+-                                    <span class="pk-more">Ver desglose <i data-feather="chevron-right"></i></span>
++                                    <?php if ($puede_ver_creditos): ?>
++                                        <span class="pk-more">Ver desglose <i data-feather="chevron-right"></i></span>
++                                    <?php endif; ?>
+                                 </div>
+-                            </button>
++                            <?php if ($puede_ver_creditos): ?>
++                                </button>
++                            <?php else: ?>
++                                </div>
++                            <?php endif; ?>
+                         </div>
+                     </div>
+ 
+@@ -497,6 +506,45 @@ button.pk-card{ cursor:pointer; font:inherit; }
+         </div>
+     </div>
+ 
++    <?php if ($puede_ver_creditos): ?>
++        <div class="modal fade" id="modal-creditos" tabindex="-1" aria-labelledby="creditos-titulo" aria-hidden="true">
++            <div class="modal-dialog modal-lg modal-dialog-scrollable">
++                <div class="modal-content">
++                    <div class="modal-header">
++                        <h2 class="modal-title fs-5" id="creditos-titulo">Créditos pendientes</h2>
++                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
++                    </div>
++                    <div class="modal-body">
++                        <div class="table-responsive">
++                            <table class="table table-sm align-middle">
++                                <thead>
++                                    <tr>
++                                        <th scope="col">Folio</th>
++                                        <th scope="col">Cliente</th>
++                                        <th scope="col" class="text-end">Total</th>
++                                        <th scope="col" class="text-end">Pagado</th>
++                                        <th scope="col" class="text-end">Saldo</th>
++                                        <th scope="col">Acción</th>
++                                    </tr>
++                                </thead>
++                                <tbody id="creditos-filas"></tbody>
++                            </table>
++                        </div>
++                        <p id="creditos-estado" class="mb-0 small" role="status"></p>
++                    </div>
++                    <div class="modal-footer justify-content-between">
++                        <a id="creditos-excel" class="btn btn-outline-success btn-sm"
++                           href="<?= BASE_URL ?>api/panel.php?tipo=creditos_excel" hidden>Descargar Excel</a>
++                        <nav aria-label="Paginación de créditos pendientes" class="d-flex gap-2">
++                            <button id="creditos-anterior" type="button" class="btn btn-outline-secondary btn-sm" disabled>Anterior</button>
++                            <button id="creditos-siguiente" type="button" class="btn btn-outline-secondary btn-sm" disabled>Siguiente</button>
++                        </nav>
++                    </div>
++                </div>
++            </div>
++        </div>
++    <?php endif; ?>
++
+     <?php include "vistas/general/scripts.php"; ?>
+     <script src="<?php echo STATIC_URL; ?>js/panel/panel.js" type="module"></script>
+ </body>
+diff --git a/static/js/panel/panel.js b/static/js/panel/panel.js
+index 5a19cf4..02a9a69 100644
+--- a/static/js/panel/panel.js
++++ b/static/js/panel/panel.js
+@@ -99,9 +99,77 @@ function cargarGrafica() {
+     });
+ }
+ 
++function iniciarCreditosPendientes() {
++  const modal = document.getElementById('modal-creditos');
++  if (!modal) return;
++
++  const filas = document.getElementById('creditos-filas');
++  const estado = document.getElementById('creditos-estado');
++  const anterior = document.getElementById('creditos-anterior');
++  const siguiente = document.getElementById('creditos-siguiente');
++  const excel = document.getElementById('creditos-excel');
++  const moneda = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
++  let pagina = 1;
++  let paginas = 1;
++  let solicitud;
++
++  async function cargar(paginaSolicitada) {
++    solicitud?.abort();
++    solicitud = new AbortController();
++    const { signal } = solicitud;
++    anterior.disabled = true;
++    siguiente.disabled = true;
++    excel.hidden = true;
++    filas.replaceChildren();
++    estado.textContent = 'Cargando créditos pendientes…';
++
++    try {
++      const respuesta = await fetch(`${BASE_URL}api/panel.php?tipo=creditos_pendientes&pagina=${paginaSolicitada}`, { signal });
++      const resultado = await respuesta.json();
++      if (!respuesta.ok || !resultado.estatus) {
++        throw new Error(resultado.mensaje || 'No se pudieron cargar los créditos.');
++      }
++      if (signal.aborted) return;
++
++      const { items, pagina: paginaActual, paginas: paginasTotales } = resultado.data;
++      pagina = paginaActual;
++      paginas = paginasTotales;
++      for (const credito of items) {
++        const fila = filas.insertRow();
++        fila.insertCell().textContent = credito.folio;
++        fila.insertCell().textContent = credito.cliente;
++        for (const campo of ['total', 'total_pagado', 'saldo_pendiente']) {
++          const celda = fila.insertCell();
++          celda.classList.add('text-end', 'text-nowrap');
++          celda.textContent = moneda.format(credito[campo]);
++        }
++        const enlace = document.createElement('a');
++        enlace.href = `${BASE_URL}ventas?ticket=${encodeURIComponent(credito.id)}`;
++        enlace.target = '_blank';
++        enlace.rel = 'noopener';
++        enlace.className = 'btn btn-outline-primary btn-sm text-nowrap';
++        enlace.textContent = 'Ver ticket';
++        enlace.setAttribute('aria-label', `Ver ticket ${credito.folio} (abre en otra pestaña)`);
++        fila.insertCell().append(enlace);
++      }
++      estado.textContent = items.length ? `Página ${pagina} de ${paginas}` : 'No hay créditos pendientes.';
++      anterior.disabled = pagina <= 1;
++      siguiente.disabled = pagina >= paginas;
++      excel.hidden = items.length === 0;
++    } catch (error) {
++      if (!signal.aborted) estado.textContent = error.message;
++    }
++  }
++
++  modal.addEventListener('show.bs.modal', () => cargar(1));
++  anterior.addEventListener('click', () => cargar(pagina - 1));
++  siguiente.addEventListener('click', () => cargar(pagina + 1));
++}
++
+ document.addEventListener('DOMContentLoaded', () => {
+   const periodo = document.getElementById('panel-periodo');
+   periodo.addEventListener('change', mostrarFiltroPeriodo);
+   mostrarFiltroPeriodo();
+   cargarGrafica();
++  iniciarCreditosPendientes();
+ });
+\ No newline at end of file
+diff --git a/static/js/ventas/ventas.js b/static/js/ventas/ventas.js
+index b49485f..b2cf2b1 100644
+--- a/static/js/ventas/ventas.js
++++ b/static/js/ventas/ventas.js
+@@ -608,4 +608,9 @@ $(document).ready(function () {
+       },
+     ],
+   });
++
++  const ticket = Number(new URLSearchParams(window.location.search).get("ticket"));
++  if (Number.isSafeInteger(ticket) && ticket > 0) {
++    verDetalleVenta(ticket);
++  }
+ });
+diff --git a/utils/ExcelReport.php b/utils/ExcelReport.php
+index 4e8ca3e..459f9da 100644
+--- a/utils/ExcelReport.php
++++ b/utils/ExcelReport.php
+@@ -2,7 +2,7 @@
+ ini_set('display_errors', '0');
+ 
+ class ExcelReport {
+-    public static function download(string $module, array $report): void {
++    public static function download(string $module, array $report, ?string $filename = null): void {
+         if (empty($report['rows'])) {
+             http_response_code(404);
+             header('Content-Type: application/json; charset=utf-8');
+@@ -36,7 +36,7 @@ class ExcelReport {
+             $rows[] = $cells;
+         }
+ 
+-        $numericKeys = ['id', 'id_producto', 'total', 'saldo_pendiente', 'existencia', 'minimo', 'cantidad', 'existencia_antes', 'existencia_despues', 'precio_compra', 'precio_venta'];
++        $numericKeys = ['id', 'id_producto', 'total', 'total_pagado', 'saldo_pendiente', 'existencia', 'minimo', 'cantidad', 'existencia_antes', 'existencia_despues', 'precio_compra', 'precio_venta'];
+         $sheetRows = [];
+         $sheetRows[] = self::rowXml(1, $headers, []);
+         foreach ($rows as $index => $row) {
+@@ -51,7 +51,7 @@ class ExcelReport {
+ 
+         $workbook = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+             . '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Reporte" sheetId="1" r:id="rId1"/></sheets></workbook>';
+-        $filename = sprintf('%s_%s_a_%s.xlsx', $module, $_POST['fecha_inicio'] ?? '', $_POST['fecha_fin'] ?? '');
++        $filename ??= sprintf('%s_%s_a_%s.xlsx', $module, $_POST['fecha_inicio'] ?? '', $_POST['fecha_fin'] ?? '');
+         $filename = preg_replace('/[^A-Za-z0-9_.-]/', '_', $filename);
+         $temporary = tempnam(sys_get_temp_dir(), 'pikero_report_');
+         $zip = new ZipArchive();

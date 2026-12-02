@@ -1,0 +1,186 @@
+--- a/src/panel.php
++++ b/src/panel.php
+@@ -370,7 +370,7 @@
+ 
+                         <div class="col-xl-3 col-md-6">
+                             <?php if ($puede_ver_creditos): ?>
+-                                <button type="button" class="pk-card pk-clickable pk-a-amber" data-bs-toggle="modal" data-bs-target="#modal-creditos">
++                                <button type="button" class="pk-card pk-clickable pk-a-amber" id="abrir-creditos" aria-haspopup="dialog">
+                             <?php else: ?>
+                                 <div class="pk-card pk-a-amber">
+                             <?php endif; ?>
+@@ -507,42 +507,34 @@
+     </div>
+ 
+     <?php if ($puede_ver_creditos): ?>
+-        <div class="modal fade" id="modal-creditos" tabindex="-1" aria-labelledby="creditos-titulo" aria-hidden="true">
+-            <div class="modal-dialog modal-lg modal-dialog-scrollable">
+-                <div class="modal-content">
+-                    <div class="modal-header">
+-                        <h2 class="modal-title fs-5" id="creditos-titulo">Créditos pendientes</h2>
+-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+-                    </div>
+-                    <div class="modal-body">
+-                        <div class="table-responsive">
+-                            <table class="table table-sm align-middle">
+-                                <thead>
+-                                    <tr>
+-                                        <th scope="col">Folio</th>
+-                                        <th scope="col">Cliente</th>
+-                                        <th scope="col" class="text-end">Total</th>
+-                                        <th scope="col" class="text-end">Pagado</th>
+-                                        <th scope="col" class="text-end">Saldo</th>
+-                                        <th scope="col">Acción</th>
+-                                    </tr>
+-                                </thead>
+-                                <tbody id="creditos-filas"></tbody>
+-                            </table>
+-                        </div>
+-                        <p id="creditos-estado" class="mb-0 small" role="status"></p>
+-                    </div>
+-                    <div class="modal-footer justify-content-between">
+-                        <a id="creditos-excel" class="btn btn-outline-success btn-sm"
+-                           href="<?= BASE_URL ?>api/panel.php?tipo=creditos_excel" hidden>Descargar Excel</a>
+-                        <nav aria-label="Paginación de créditos pendientes" class="d-flex gap-2">
+-                            <button id="creditos-anterior" type="button" class="btn btn-outline-secondary btn-sm" disabled>Anterior</button>
+-                            <button id="creditos-siguiente" type="button" class="btn btn-outline-secondary btn-sm" disabled>Siguiente</button>
+-                        </nav>
+-                    </div>
++        <template id="creditos-contenido">
++            <div class="text-start">
++                <div class="table-responsive">
++                    <table class="table table-sm align-middle">
++                        <thead>
++                            <tr>
++                                <th scope="col">Folio</th>
++                                <th scope="col">Cliente</th>
++                                <th scope="col" class="text-end">Total</th>
++                                <th scope="col" class="text-end">Pagado</th>
++                                <th scope="col" class="text-end">Saldo</th>
++                                <th scope="col">Acción</th>
++                            </tr>
++                        </thead>
++                        <tbody id="creditos-filas"></tbody>
++                    </table>
++                </div>
++                <p id="creditos-estado" class="mb-0 small" role="status"></p>
++                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3">
++                    <a id="creditos-excel" class="btn btn-outline-success btn-sm"
++                       href="<?= BASE_URL ?>api/panel.php?tipo=creditos_excel" hidden>Descargar Excel</a>
++                    <nav aria-label="Paginación de créditos pendientes" class="d-flex gap-2">
++                        <button id="creditos-anterior" type="button" class="btn btn-outline-secondary btn-sm" disabled>Anterior</button>
++                        <button id="creditos-siguiente" type="button" class="btn btn-outline-secondary btn-sm" disabled>Siguiente</button>
++                    </nav>
+                 </div>
+             </div>
+-        </div>
++        </template>
+     <?php endif; ?>
+ 
+     <?php include "vistas/general/scripts.php"; ?>
+--- a/src/js/panel/panel.js
++++ b/src/js/panel/panel.js
+@@ -100,14 +100,20 @@
+ }
+ 
+ function iniciarCreditosPendientes() {
+-  const modal = document.getElementById('modal-creditos');
+-  if (!modal) return;
++  const boton = document.getElementById('abrir-creditos');
++  const plantilla = document.getElementById('creditos-contenido');
++  if (!boton || !plantilla) return;
+ 
+-  const filas = document.getElementById('creditos-filas');
+-  const estado = document.getElementById('creditos-estado');
+-  const anterior = document.getElementById('creditos-anterior');
+-  const siguiente = document.getElementById('creditos-siguiente');
+-  const excel = document.getElementById('creditos-excel');
++  boton.addEventListener('click', () => abrirCreditosPendientes(plantilla));
++}
++
++function abrirCreditosPendientes(plantilla) {
++  const contenido = plantilla.content.firstElementChild.cloneNode(true);
++  const filas = contenido.querySelector('#creditos-filas');
++  const estado = contenido.querySelector('#creditos-estado');
++  const anterior = contenido.querySelector('#creditos-anterior');
++  const siguiente = contenido.querySelector('#creditos-siguiente');
++  const excel = contenido.querySelector('#creditos-excel');
+   const moneda = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
+   let pagina = 1;
+   let paginas = 1;
+@@ -161,9 +167,21 @@
+     }
+   }
+ 
+-  modal.addEventListener('show.bs.modal', () => cargar(1));
+   anterior.addEventListener('click', () => cargar(pagina - 1));
+   siguiente.addEventListener('click', () => cargar(pagina + 1));
++
++  Swal.fire({
++    title: 'Créditos pendientes',
++    html: contenido,
++    width: 'min(920px, calc(100vw - 2rem))',
++    heightAuto: false,
++    showCloseButton: true,
++    closeButtonAriaLabel: 'Cerrar créditos pendientes',
++    showConfirmButton: false,
++    didOpen: () => cargar(1),
++    willClose: () => solicitud?.abort(),
++    didDestroy: () => solicitud?.abort()
++  });
+ }
+ 
+ document.addEventListener('DOMContentLoaded', () => {
+--- a/static/js/panel/panel.js
++++ b/static/js/panel/panel.js
+@@ -100,14 +100,20 @@
+ }
+ 
+ function iniciarCreditosPendientes() {
+-  const modal = document.getElementById('modal-creditos');
+-  if (!modal) return;
++  const boton = document.getElementById('abrir-creditos');
++  const plantilla = document.getElementById('creditos-contenido');
++  if (!boton || !plantilla) return;
+ 
+-  const filas = document.getElementById('creditos-filas');
+-  const estado = document.getElementById('creditos-estado');
+-  const anterior = document.getElementById('creditos-anterior');
+-  const siguiente = document.getElementById('creditos-siguiente');
+-  const excel = document.getElementById('creditos-excel');
++  boton.addEventListener('click', () => abrirCreditosPendientes(plantilla));
++}
++
++function abrirCreditosPendientes(plantilla) {
++  const contenido = plantilla.content.firstElementChild.cloneNode(true);
++  const filas = contenido.querySelector('#creditos-filas');
++  const estado = contenido.querySelector('#creditos-estado');
++  const anterior = contenido.querySelector('#creditos-anterior');
++  const siguiente = contenido.querySelector('#creditos-siguiente');
++  const excel = contenido.querySelector('#creditos-excel');
+   const moneda = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
+   let pagina = 1;
+   let paginas = 1;
+@@ -161,9 +167,21 @@
+     }
+   }
+ 
+-  modal.addEventListener('show.bs.modal', () => cargar(1));
+   anterior.addEventListener('click', () => cargar(pagina - 1));
+   siguiente.addEventListener('click', () => cargar(pagina + 1));
++
++  Swal.fire({
++    title: 'Créditos pendientes',
++    html: contenido,
++    width: 'min(920px, calc(100vw - 2rem))',
++    heightAuto: false,
++    showCloseButton: true,
++    closeButtonAriaLabel: 'Cerrar créditos pendientes',
++    showConfirmButton: false,
++    didOpen: () => cargar(1),
++    willClose: () => solicitud?.abort(),
++    didDestroy: () => solicitud?.abort()
++  });
+ }
+ 
+ document.addEventListener('DOMContentLoaded', () => {

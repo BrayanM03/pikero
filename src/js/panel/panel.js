@@ -99,9 +99,95 @@ function cargarGrafica() {
     });
 }
 
+function iniciarCreditosPendientes() {
+  const boton = document.getElementById('abrir-creditos');
+  const plantilla = document.getElementById('creditos-contenido');
+  if (!boton || !plantilla) return;
+
+  boton.addEventListener('click', () => abrirCreditosPendientes(plantilla));
+}
+
+function abrirCreditosPendientes(plantilla) {
+  const contenido = plantilla.content.firstElementChild.cloneNode(true);
+  const filas = contenido.querySelector('#creditos-filas');
+  const estado = contenido.querySelector('#creditos-estado');
+  const anterior = contenido.querySelector('#creditos-anterior');
+  const siguiente = contenido.querySelector('#creditos-siguiente');
+  const excel = contenido.querySelector('#creditos-excel');
+  const moneda = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
+  let pagina = 1;
+  let paginas = 1;
+  let solicitud;
+
+  async function cargar(paginaSolicitada) {
+    solicitud?.abort();
+    solicitud = new AbortController();
+    const { signal } = solicitud;
+    anterior.disabled = true;
+    siguiente.disabled = true;
+    excel.hidden = true;
+    filas.replaceChildren();
+    estado.textContent = 'Cargando créditos pendientes…';
+
+    try {
+      const respuesta = await fetch(`${BASE_URL}api/panel.php?tipo=creditos_pendientes&pagina=${paginaSolicitada}`, { signal });
+      const resultado = await respuesta.json();
+      if (!respuesta.ok || !resultado.estatus) {
+        throw new Error(resultado.mensaje || 'No se pudieron cargar los créditos.');
+      }
+      if (signal.aborted) return;
+
+      const { items, pagina: paginaActual, paginas: paginasTotales } = resultado.data;
+      pagina = paginaActual;
+      paginas = paginasTotales;
+      for (const credito of items) {
+        const fila = filas.insertRow();
+        fila.insertCell().textContent = credito.folio;
+        fila.insertCell().textContent = credito.cliente;
+        for (const campo of ['total', 'total_pagado', 'saldo_pendiente']) {
+          const celda = fila.insertCell();
+          celda.classList.add('text-end', 'text-nowrap');
+          celda.textContent = moneda.format(credito[campo]);
+        }
+        const enlace = document.createElement('a');
+        enlace.href = `${BASE_URL}api/ventas.php?tipo=pdf&id=${encodeURIComponent(credito.id)}`;
+        enlace.target = '_blank';
+        enlace.rel = 'noopener';
+        enlace.className = 'btn btn-outline-primary btn-sm text-nowrap';
+        enlace.textContent = 'Ver ticket';
+        enlace.setAttribute('aria-label', `Ver ticket ${credito.folio} (abre en otra pestaña)`);
+        fila.insertCell().append(enlace);
+      }
+      estado.textContent = items.length ? `Página ${pagina} de ${paginas}` : 'No hay créditos pendientes.';
+      anterior.disabled = pagina <= 1;
+      siguiente.disabled = pagina >= paginas;
+      excel.hidden = items.length === 0;
+    } catch (error) {
+      if (!signal.aborted) estado.textContent = error.message;
+    }
+  }
+
+  anterior.addEventListener('click', () => cargar(pagina - 1));
+  siguiente.addEventListener('click', () => cargar(pagina + 1));
+
+  Swal.fire({
+    title: 'Créditos pendientes',
+    html: contenido,
+    width: 'min(920px, calc(100vw - 2rem))',
+    heightAuto: false,
+    showCloseButton: true,
+    closeButtonAriaLabel: 'Cerrar créditos pendientes',
+    showConfirmButton: false,
+    didOpen: () => cargar(1),
+    willClose: () => solicitud?.abort(),
+    didDestroy: () => solicitud?.abort()
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const periodo = document.getElementById('panel-periodo');
   periodo.addEventListener('change', mostrarFiltroPeriodo);
   mostrarFiltroPeriodo();
   cargarGrafica();
+  iniciarCreditosPendientes();
 });
