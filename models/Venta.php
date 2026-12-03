@@ -1,11 +1,13 @@
 <?php
 require_once __DIR__ . '/../config/conexion.php';
+require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/dates.php';
 require_once __DIR__ . '/../models/Datatable.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 require_once __DIR__ . '/../services/FacturamaClient.php';
 require_once __DIR__ . '/../services/InvoiceMailer.php';
 require_once __DIR__ . '/../services/CfdiConceptEditor.php';
+
 use App\Services\CfdiConceptEditor; // Ajusta el namespace según corresponda a tu estructura
 
 class Venta extends Datatable
@@ -993,6 +995,15 @@ class Venta extends Datatable
             'Items'           => $cfdiItems,
             'Exportation' => $exportation,
         ];
+
+        $logoPath = trim((string)($ferreteriaInfo['logo'] ?? ''));
+
+        if ($logoPath !== '' && SUPABASE_URL !== '') {
+            $logoFacturaPath = preg_replace('/\.webp$/i', '.png', $logoPath);
+
+            $cfdiPayload['LogoUrl'] = rtrim(SUPABASE_STORAGE_URL, '/')
+                . '/' . ltrim($logoFacturaPath, '/');
+        }
         if ($condiciones !== '') $cfdiPayload['PaymentConditions'] = $condiciones;
         if ($orden !== '') $cfdiPayload['OrderNumber'] = $orden;
         if ($observaciones !== '') $cfdiPayload['Observations'] = $observaciones;
