@@ -4,6 +4,8 @@ require_once __DIR__ . '/../config/dates.php';
 require_once __DIR__ . '/../models/Datatable.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 
+require_once __DIR__ . '/../utils/UnidadManejo.php';
+
 class Producto extends Datatable
 {
     private string $tabla = 'productos';
@@ -119,6 +121,10 @@ class Producto extends Datatable
 
         try {
             $fiscal = $this->prepararDatosFiscales($data);
+            $manejo = UnidadManejo::datosProducto(
+                $data, array_key_exists('equivalencias_manejo', $data) ? UnidadManejo::catalogo($this->db, $this->id_ferreteria) : [],
+                empty($data['id_unidad']) ? null : (int)$data['id_unidad']
+            );
         } catch (\InvalidArgumentException $e) {
             return [
                 'estatus' => false,
@@ -165,7 +171,7 @@ class Producto extends Datatable
 
             'estatus' => 1,
             'fecha_registro' => $this->fecha->obtenerFechaRegistro()
-        ], $fiscal));
+        ], $fiscal, $manejo));
 
         if (!$id) {
             return [
@@ -267,6 +273,10 @@ class Producto extends Datatable
 
         try {
             $fiscal = $this->prepararDatosFiscales($data);
+            $manejo = UnidadManejo::datosProducto(
+                $data, array_key_exists('equivalencias_manejo', $data) ? UnidadManejo::catalogo($this->db, $this->id_ferreteria) : [],
+                empty($data['id_unidad']) ? null : (int)$data['id_unidad']
+            );
         } catch (\InvalidArgumentException $e) {
             return [
                 'estatus' => false,
@@ -310,7 +320,7 @@ class Producto extends Datatable
 
             'precio_compra' => (float) $data['precio_compra'],
             'precio_venta' => (float) $data['precio_venta']
-        ], $fiscal), 'id = ? AND id_ferreteria = ?', [
+        ], $fiscal, $manejo), 'id = ? AND id_ferreteria = ?', [
             $id,
             $this->id_ferreteria
         ]);

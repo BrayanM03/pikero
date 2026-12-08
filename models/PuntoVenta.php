@@ -3,6 +3,8 @@ require_once __DIR__ . '/../config/conexion.php';
 require_once __DIR__ . '/../config/dates.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 
+require_once __DIR__ . '/../utils/UnidadManejo.php';
+
 class PuntoVenta
 {
     private Database $db;
@@ -67,6 +69,7 @@ class PuntoVenta
 
         $subtotal = 0.0;
         $itemsValidados = [];
+        $unidadesManejo = null;
 
         foreach ($items as $item) {
             $id_producto = (int)($item['id'] ?? 0);
@@ -82,6 +85,8 @@ class PuntoVenta
                     "SELECT
                         p.id,
                         p.nombre,
+                        p.equivalencias_manejo, p.id_unidad AS id_unidad_base,
+                        f.id_unidad_manejo_preferida, f.mostrar_manejo_ticket,
                         p.precio_compra,
                         p.precio_venta,
                         p.costo_incluye_iva,
@@ -96,6 +101,7 @@ class PuntoVenta
                         u.abreviatura AS unidad,
                         COALESCE(inv.existencia, 0) AS stock
                     FROM productos p
+                    JOIN ferreterias f ON f.id = p.id_ferreteria
                     LEFT JOIN unidades u ON u.id = p.id_unidad
                     LEFT JOIN inventario inv
                         ON inv.id_producto = p.id
@@ -141,6 +147,9 @@ class PuntoVenta
                     $costo_total = (float)$prod[0]['precio_compra'] * $cantidad; */
                     
             $producto = $prod[0];
+            if (!empty($producto['mostrar_manejo_ticket']) && $unidadesManejo === null) {
+                $unidadesManejo = array_column(UnidadManejo::catalogo($this->db, $this->id_ferreteria), null, 'id');
+            }
 
             $precio = (float)$producto['precio_venta'];
             $costoUnitario = (float)$producto['precio_compra'];
@@ -234,6 +243,7 @@ class PuntoVenta
                     'codigo_unidad_sat' => $producto['codigo_unidad_sat'],
                     'descripcion_producto' => $producto['nombre'],
                     'unidad_producto' => $unidadProducto,
+                    ...UnidadManejo::convertir($cantidad, $producto, $unidadesManejo ?? [], !empty($producto['mostrar_manejo_ticket'])),
                     'importe_base' => $importeBase,
                     'iva' => $ivaTrasladado,
                     'stock_actual' => $stockActual,
@@ -487,6 +497,8 @@ class PuntoVenta
                     'codigo_unidad_sat' => $it['codigo_unidad_sat'],
                     'descripcion_producto' => $it['descripcion_producto'],
                     'unidad_producto' => $it['unidad_producto'],
+                    'cantidad_manejo' => $it['cantidad_manejo'],
+                    'unidad_manejo' => $it['unidad_manejo'],
                     'costo' => $it['costo'],
                     'utilidad' => $it['utilidad'],
                 ]);

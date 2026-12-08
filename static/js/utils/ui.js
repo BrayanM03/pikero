@@ -65,3 +65,13 @@ export const toggleContainerLoading = (id, loading) => {
         if (typeof feather !== 'undefined') feather.replace();
     }
 };
+
+export const formatearMoneda = (valor) => {
+  const formatted = new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+  }).format(valor || 0);
+  
+  return formatted;
+}

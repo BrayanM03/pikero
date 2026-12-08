@@ -5,6 +5,8 @@ require_once __DIR__ . '/../services/ImageService.php';
 require_once __DIR__ . '/../services/StorageService.php';
 
 
+require_once __DIR__ . '/../utils/UnidadManejo.php';
+
 class Ferreteria {
     private Database $db;
     private Date $fecha;
@@ -49,6 +51,9 @@ class Ferreteria {
 
     public function obtener(int $id): array {
         $rows = $this->db->select('SELECT * FROM ferreterias WHERE id = ?', [$id]);
+        if ($rows) {
+            $rows[0]['unidades_manejo'] = UnidadManejo::catalogo($this->db, $id);
+        }
         return empty($rows)
             ? ['estatus' => false, 'mensaje' => 'Ferretería no encontrada']
             : ['estatus' => true, 'data' => $rows[0]];
@@ -80,6 +85,20 @@ class Ferreteria {
             'uso_cfdi' => trim((string)($data['uso_cfdi'] ?? '')),
             'tipo_reporte' => (int)($data['tipo_reporte'] ?? 1)
         ]; 
+
+        if (isset($data['id_unidad_manejo_preferida'])) {
+            $unidad = $data['id_unidad_manejo_preferida'];
+            $unidad = $unidad === '' ? null : filter_var($unidad, FILTER_VALIDATE_INT);
+            if ($unidad !== null && ($id === null || !in_array($unidad, array_map('intval', array_column(UnidadManejo::catalogo($this->db, $id), 'id')), true))) {
+                return ['estatus' => false, 'mensaje' => 'Selecciona una unidad del catálogo del negocio'];
+            }
+            $values['id_unidad_manejo_preferida'] = $unidad;
+        }
+        foreach (['mostrar_manejo_inventario', 'mostrar_manejo_ticket'] as $campo) {
+            if (isset($data[$campo])) {
+                $values[$campo] = (int)((string)$data[$campo] === '1');
+            }
+        }
 
         if ($id === null) {
             $values['estatus'] = 1;

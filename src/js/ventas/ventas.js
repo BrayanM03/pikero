@@ -1,9 +1,10 @@
+import { textoManejo } from '../utils/unidad-manejo.js';
 import { initReportTable } from "../utils/report-table.js";
 import Toast from "../utils/toast.js";
 import { abrirFormularioFactura } from "../utils/facturacion.js";
 import { abrirAccionesFactura } from "../utils/factura-actions.js";
 import { tienePermiso } from "../utils/permisos.js";
-
+import {  formatearMoneda } from "../utils/ui.js";
 let tabla;
 
 function escaparHtml(valor) {
@@ -30,9 +31,9 @@ function abrirModalAbono(idVenta, venta, formasPago) {
   Swal.fire({
     title: `Abonar a ${escaparHtml(venta.folio)}`,
     html: `<div class="text-start">
-      <p class="mb-2">Saldo pendiente: <strong>$${parseFloat(venta.saldo_pendiente).toFixed(2)}</strong></p>
+      <p class="mb-2">Saldo pendiente: <strong>${formatearMoneda(venta.saldo_pendiente)}</strong></p>
       <label class="form-label" for="venta-abono-monto">Monto del abono</label>
-      <input id="venta-abono-monto" type="number" min="0.01" max="${parseFloat(venta.saldo_pendiente).toFixed(2)}" step="0.01" class="form-control mb-3" required>
+      <input id="venta-abono-monto" type="number" min="0.01" max="${formatearMoneda(venta.saldo_pendiente)}" step="0.01" class="form-control mb-3" required>
       <label class="form-label" for="venta-abono-forma">Forma de pago</label>
       <select id="venta-abono-forma" class="form-select">${opciones}</select>
       <label class="form-label mt-3" for="venta-abono-nota">Observaciones</label>
@@ -112,13 +113,14 @@ function verDetalleVenta(id_venta) {
 
       let itemsHtml = "";
       items.forEach((it) => {
+        const manejo = textoManejo(it);
         itemsHtml += `
         <tr>
           <td>${escaparHtml(it.producto)} <br><small class="text-muted">SKU: ${escaparHtml(it.codigo || "S/C")}</small></td>
-          <td class="text-center">${parseFloat(it.cantidad).toFixed(3)} ${escaparHtml(it.unidad || "pza")}</td>
-          <td class="text-end">$${parseFloat(it.precio).toFixed(2)}</td>
-          <td class="text-end">$${(Number(it.descuento_producto || 0) + Number(it.descuento_general || 0)).toFixed(2)}</td>
-          <td class="text-end fw-bold">$${parseFloat(it.importe).toFixed(2)}</td>
+          <td class="text-center">${parseFloat(it.cantidad).toFixed(3)} ${escaparHtml(it.unidad || "pza")}${manejo ? `<br><small>${manejo}</small>` : ""}</td>
+          <td class="text-end">${formatearMoneda(it.precio)}</td>
+          <td class="text-end">${formatearMoneda((Number(it.descuento_producto || 0) + Number(it.descuento_general || 0)))}</td>
+          <td class="text-end fw-bold">${formatearMoneda(it.importe)}</td>
         </tr>`;
       });
 
@@ -128,7 +130,7 @@ function verDetalleVenta(id_venta) {
         <td>${escaparHtml(abono.fecha_registro)}</td>
         <td>${escaparHtml(abono.forma_pago || "N/D")}</td>
         <td>${escaparHtml(abono.usuario || "N/D")}</td>
-        <td class="text-end fw-semibold">$${parseFloat(abono.monto).toFixed(2)}</td>
+        <td class="text-end fw-semibold">${formatearMoneda(abono.monto)}</td>
         <td>${escaparHtml(abono.observaciones || "")}</td>
       </tr>`;
       });
@@ -144,9 +146,9 @@ function verDetalleVenta(id_venta) {
       const resumenCredito = esCredito
         ? `
       <div class="row g-2 mb-3">
-        <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Total de la nota</small><strong>$${parseFloat(venta.total).toFixed(2)}</strong></div></div>
-        <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Pagado</small><strong class="text-success">$${parseFloat(venta.total_pagado).toFixed(2)}</strong></div></div>
-        <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Restante</small><strong class="${parseFloat(venta.saldo_pendiente) > 0 ? "text-danger" : "text-success"}">$${parseFloat(venta.saldo_pendiente).toFixed(2)}</strong></div></div>
+        <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Total de la nota</small><strong>${formatearMoneda(venta.total)}</strong></div></div>
+        <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Pagado</small><strong class="text-success">${formatearMoneda(venta.total_pagado)}</strong></div></div>
+        <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Restante</small><strong class="${parseFloat(venta.saldo_pendiente) > 0 ? "text-danger" : "text-success"}">${formatearMoneda(venta.saldo_pendiente)}</strong></div></div>
       </div>
       <div class="d-flex justify-content-between align-items-center mb-2"><h6 class="mb-0">Abonos</h6>${estadoCredito}</div>
       <div class="table-responsive mb-3" style="max-height: 190px; overflow:auto">
@@ -212,12 +214,12 @@ function verDetalleVenta(id_venta) {
           </table>
         </div>
         <hr class="my-2">
-        <div class="d-flex justify-content-between small"><span>Subtotal comercial</span><span>$${Number(venta.subtotal || venta.total).toFixed(2)}</span></div>
-        <div class="d-flex justify-content-between small"><span>Descuentos por producto</span><span>-$${Number(venta.descuento_productos || 0).toFixed(2)}</span></div>
-        <div class="d-flex justify-content-between small"><span>Descuento general</span><span>-$${Number(venta.descuento_general || 0).toFixed(2)}</span></div>
+        <div class="d-flex justify-content-between small"><span>Subtotal comercial</span><span>${formatearMoneda(venta.subtotal || venta.total)}</span></div>
+        <div class="d-flex justify-content-between small"><span>Descuentos por producto</span><span>-${formatearMoneda(venta.descuento_productos || 0)}</span></div>
+        <div class="d-flex justify-content-between small"><span>Descuento general</span><span>-${formatearMoneda(venta.descuento_general || 0)}</span></div>
         <div class="d-flex justify-content-between h4 fw-bold text-dark">
           <span>Total:</span>
-          <span>$${parseFloat(venta.total).toFixed(2)}</span>
+          <span>${formatearMoneda(venta.total)}</span>
         </div>
         ${documentosHtml}
       </div>`;
@@ -484,14 +486,18 @@ $(document).ready(function () {
       title: "Saldo",
       render: (d, type, row) =>
         row.tipo_venta === "credito"
-          ? `<strong class="${parseFloat(d) > 0 ? "text-danger" : "text-success"}">$${parseFloat(d || 0).toFixed(2)}</strong>`
+          ? `<strong class="${parseFloat(d) > 0 ? "text-danger" : "text-success"}">${formatearMoneda(d || 0)}</strong>`
           : "—",
     },
     { data: "cajero", title: "Atendió", render: (d) => d || "Admin" },
     {
       data: "total",
       title: "Total",
-      render: (d) => `<strong>$${parseFloat(d || 0).toFixed(2)}</strong>`,
+      render: (d) => {
+    const formatted = formatearMoneda(d || 0);
+    
+    return `<strong>${formatted}</strong>`;
+  }
     },
     {
       data: "estatus_factura",

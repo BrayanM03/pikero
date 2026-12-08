@@ -1,3 +1,4 @@
+import { camposManejo, datosManejo, iniciarManejo } from '../utils/unidad-manejo.js';
 import { initCustomDataTable } from '../DataTable/datatables-init.js';
 import Toast from '../utils/toast.js';
 import { inicializarSelectpicker, opcionesSAT } from '../utils/catalogos-sat.js';
@@ -103,6 +104,7 @@ function modalProducto(values = {}, id = null) {
             <select id="prod_unidad" class="form-select">${generarOpciones(unidadesList, values.id_unidad)}</select>
           </div>
         </div>
+        ${camposManejo('prod', values, unidadesList)}
 
         <div class="row">
           <div class="col-md-6 mb-3">
@@ -128,7 +130,10 @@ function modalProducto(values = {}, id = null) {
         </div>` : ''}
       </div>`,
     showCancelButton: true,
-    didOpen: () => inicializarSelectpicker(Swal.getPopup()),
+    didOpen: () => {
+      inicializarSelectpicker(Swal.getPopup());
+      iniciarManejo('prod');
+    },
     confirmButtonText: id ? 'Actualizar' : 'Guardar',
     cancelButtonText: 'Cancelar',
     preConfirm: () => {
@@ -165,6 +170,7 @@ function modalProducto(values = {}, id = null) {
         id_categoria: document.getElementById('prod_categoria').value,
         id_marca: document.getElementById('prod_marca').value,
         id_unidad: document.getElementById('prod_unidad').value,
+        ...datosManejo('prod'),
         precio_compra: parseFloat(document.getElementById('prod_compra').value) || 0,
         precio_venta: precioVenta
       };

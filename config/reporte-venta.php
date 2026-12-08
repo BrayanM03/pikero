@@ -1,5 +1,5 @@
 <?php
-require(__DIR__ . '/../config/config.php');
+//require(__DIR__ . '/../config/config.php');
 require(__DIR__ . '/../vendor/autoload.php');
 
 //require('fpdf/fpdf.php'); // Ajusta la ruta de tu librería FPDF
@@ -10,6 +10,9 @@ class PDF_VentaReporte extends FPDF {
     protected $abonos;
     protected $ferreteria;
     protected $sucursal;
+    private bool $mostrarManejo = false;
+    // Producto, cantidad de manejo, unidad de manejo, cantidad vendida, unidad de venta, precio, importe.
+    private const ANCHOS_MANEJO = [59, 20, 18, 20, 18, 25, 30];
 
     function __construct($data) {
         parent::__construct('P', 'mm', 'A4');
@@ -18,6 +21,12 @@ class PDF_VentaReporte extends FPDF {
         $this->abonos = $data['abonos'];
         $this->ferreteria = $data['venta'];
         $this->sucursal = $data;
+        foreach ($this->items as $item) {
+            if ($this->tieneManejo($item)) {
+                $this->mostrarManejo = true;
+                break;
+            }
+        }
 
        // Depuración: muestra los datos del negocio
     }
@@ -26,7 +35,7 @@ class PDF_VentaReporte extends FPDF {
         // Cargar logo desde Supabase (convirtiendo WebP a PNG temporal)
         $logoPath = '';
         if (!empty($this->ferreteria['ferreteria_logo'])) {
-            $supabaseUrl = SUPABASE_URL."/storage/v1/object/public/pikero_public/" . $this->ferreteria['ferreteria_logo'];
+            $supabaseUrl = SUPABASE_STORAGE_URL . $this->ferreteria['ferreteria_logo'];
             $imgContent = @file_get_contents($supabaseUrl);
             if ($imgContent) {
                 $im = @imagecreatefromstring($imgContent);
@@ -102,14 +111,75 @@ class PDF_VentaReporte extends FPDF {
 
         // Cabecera de la Tabla de Productos
         $this->SetFont('Arial', 'B', 8);
-        $this->SetFillColor(40, 40, 40);
+        $this->SetFillColor(110, 110, 110);
         $this->SetTextColor(255, 255, 255);
-        $this->Cell(85, 6, fpdf_utf8(' Producto / SKU'), 1, 0, 'L', true);
-        $this->Cell(25, 6, fpdf_utf8(' Cantidad'), 1, 0, 'C', true);
-        $this->Cell(25, 6, fpdf_utf8(' Unidad'), 1, 0, 'C', true);
-        $this->Cell(25, 6, fpdf_utf8(' Precio'), 1, 0, 'R', true);
-        $this->Cell(30, 6, fpdf_utf8(' Importe'), 1, 1, 'R', true);
+        if ($this->mostrarManejo) {
+            [$producto, $cantidadManejo, $unidadManejo, $cantidad, $unidad, $precio, $importe] = self::ANCHOS_MANEJO;
+            $this->Cell($producto, 5, fpdf_utf8(' Producto / SKU'), 'LTR', 0, 'L', true);
+            $this->Cell($cantidadManejo + $unidadManejo, 5, fpdf_utf8('Unidad de manejo'), 1, 0, 'C', true);
+            $this->Cell($cantidad + $unidad, 5, 'Venta', 1, 0, 'C', true);
+            $this->Cell($precio, 5, 'Precio unit.', 'LTR', 0, 'R', true);
+            $this->Cell($importe, 5, 'Importe', 'LTR', 1, 'R', true);
+
+            $this->Cell($producto, 5, '', 'LBR', 0, 'L', true);
+            $this->Cell($cantidadManejo, 5, 'Cant.', 1, 0, 'C', true);
+            $this->Cell($unidadManejo, 5, 'UM', 1, 0, 'C', true);
+            $this->Cell($cantidad, 5, 'Cant.', 1, 0, 'C', true);
+            $this->Cell($unidad, 5, 'UM', 1, 0, 'C', true);
+            $this->Cell($precio, 5, '', 'LBR', 0, 'R', true);
+            $this->Cell($importe, 5, '', 'LBR', 1, 'R', true);
+        } else {
+            $this->Cell(85, 6, fpdf_utf8(' Producto / SKU'), 1, 0, 'L', true);
+            $this->Cell(25, 6, fpdf_utf8(' Cantidad'), 1, 0, 'C', true);
+            $this->Cell(25, 6, fpdf_utf8(' Unidad'), 1, 0, 'C', true);
+            $this->Cell(25, 6, fpdf_utf8(' Precio unit.'), 1, 0, 'R', true);
+            $this->Cell(30, 6, fpdf_utf8(' Importe'), 1, 1, 'R', true);
+        }
         $this->SetTextColor(0, 0, 0);
+    }
+
+    public function partida(array $item): void
+    {
+        $nombre = fpdf_utf8($item['producto'] . ' (SKU: ' . ($item['codigo'] ?? 'S/C') . ')');
+        $venta = [
+            number_format((float)$item['cantidad'], 3),
+            fpdf_utf8($item['unidad'] ?? 'pza'),
+            '$' . number_format((float)$item['precio'], 2),
+            '$' . number_format((float)$item['importe'], 2),
+        ];
+        $anchos = [85, 25, 25, 25, 30];
+        $celdas = [$nombre, ...$venta];
+        $alineaciones = ['L', 'C', 'C', 'R', 'R'];
+
+        if ($this->mostrarManejo) {
+            $anchos = self::ANCHOS_MANEJO;
+            $manejo = ['', ''];
+            if ($this->tieneManejo($item)) {
+                $manejo = [
+                    rtrim(rtrim(number_format((float)$item['cantidad_manejo'], 6, '.', ','), '0'), '.'),
+                    fpdf_utf8($item['unidad_manejo']),
+                ];
+            }
+            $celdas = [$nombre, ...$manejo, ...$venta];
+            $alineaciones = ['L', 'C', 'C', 'C', 'C', 'R', 'R'];
+        }
+
+        $this->SetFont('Arial', '', 8);
+        $ultima = count($celdas) - 1;
+        foreach ($celdas as $i => $texto) {
+            $ancho = $anchos[$i];
+            $anchoTexto = $this->GetStringWidth($texto);
+            if ($anchoTexto > $ancho - 2) {
+                $this->SetFontSize(8 * ($ancho - 2) / $anchoTexto);
+            }
+            $this->Cell($ancho, 6, $texto, 1, $i === $ultima ? 1 : 0, $alineaciones[$i]);
+            $this->SetFontSize(8);
+        }
+    }
+
+    private function tieneManejo(array $item): bool
+    {
+        return isset($item['cantidad_manejo']) && trim((string)($item['unidad_manejo'] ?? '')) !== '';
     }
 
     function Footer() {

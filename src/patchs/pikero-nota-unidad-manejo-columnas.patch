@@ -1,0 +1,128 @@
+--- a/config/reporte-venta.php
++++ b/config/reporte-venta.php
+@@ -10,6 +10,9 @@
+     protected $abonos;
+     protected $ferreteria;
+     protected $sucursal;
++    private bool $mostrarManejo = false;
++    // Producto, cantidad de manejo, unidad de manejo, cantidad vendida, unidad de venta, precio, importe.
++    private const ANCHOS_MANEJO = [59, 20, 18, 20, 18, 25, 30];
+ 
+     function __construct($data) {
+         parent::__construct('P', 'mm', 'A4');
+@@ -18,6 +21,12 @@
+         $this->abonos = $data['abonos'];
+         $this->ferreteria = $data['venta'];
+         $this->sucursal = $data;
++        foreach ($this->items as $item) {
++            if ($this->tieneManejo($item)) {
++                $this->mostrarManejo = true;
++                break;
++            }
++        }
+ 
+        // Depuración: muestra los datos del negocio
+     }
+@@ -104,14 +113,75 @@
+         $this->SetFont('Arial', 'B', 8);
+         $this->SetFillColor(40, 40, 40);
+         $this->SetTextColor(255, 255, 255);
+-        $this->Cell(85, 6, fpdf_utf8(' Producto / SKU'), 1, 0, 'L', true);
+-        $this->Cell(25, 6, fpdf_utf8(' Cantidad'), 1, 0, 'C', true);
+-        $this->Cell(25, 6, fpdf_utf8(' Unidad'), 1, 0, 'C', true);
+-        $this->Cell(25, 6, fpdf_utf8(' Precio'), 1, 0, 'R', true);
+-        $this->Cell(30, 6, fpdf_utf8(' Importe'), 1, 1, 'R', true);
++        if ($this->mostrarManejo) {
++            [$producto, $cantidadManejo, $unidadManejo, $cantidad, $unidad, $precio, $importe] = self::ANCHOS_MANEJO;
++            $this->Cell($producto, 5, fpdf_utf8(' Producto / SKU'), 'LTR', 0, 'L', true);
++            $this->Cell($cantidadManejo + $unidadManejo, 5, fpdf_utf8('Unidad de manejo'), 1, 0, 'C', true);
++            $this->Cell($cantidad + $unidad, 5, 'Venta', 1, 0, 'C', true);
++            $this->Cell($precio, 5, 'Precio', 'LTR', 0, 'R', true);
++            $this->Cell($importe, 5, 'Importe', 'LTR', 1, 'R', true);
++
++            $this->Cell($producto, 5, '', 'LBR', 0, 'L', true);
++            $this->Cell($cantidadManejo, 5, 'Cant.', 1, 0, 'C', true);
++            $this->Cell($unidadManejo, 5, 'UM', 1, 0, 'C', true);
++            $this->Cell($cantidad, 5, 'Cant.', 1, 0, 'C', true);
++            $this->Cell($unidad, 5, 'UM', 1, 0, 'C', true);
++            $this->Cell($precio, 5, '', 'LBR', 0, 'R', true);
++            $this->Cell($importe, 5, '', 'LBR', 1, 'R', true);
++        } else {
++            $this->Cell(85, 6, fpdf_utf8(' Producto / SKU'), 1, 0, 'L', true);
++            $this->Cell(25, 6, fpdf_utf8(' Cantidad'), 1, 0, 'C', true);
++            $this->Cell(25, 6, fpdf_utf8(' Unidad'), 1, 0, 'C', true);
++            $this->Cell(25, 6, fpdf_utf8(' Precio'), 1, 0, 'R', true);
++            $this->Cell(30, 6, fpdf_utf8(' Importe'), 1, 1, 'R', true);
++        }
+         $this->SetTextColor(0, 0, 0);
+     }
+ 
++    public function partida(array $item): void
++    {
++        $nombre = fpdf_utf8($item['producto'] . ' (SKU: ' . ($item['codigo'] ?? 'S/C') . ')');
++        $venta = [
++            number_format((float)$item['cantidad'], 3),
++            fpdf_utf8($item['unidad'] ?? 'pza'),
++            '$' . number_format((float)$item['precio'], 2),
++            '$' . number_format((float)$item['importe'], 2),
++        ];
++        $anchos = [85, 25, 25, 25, 30];
++        $celdas = [$nombre, ...$venta];
++        $alineaciones = ['L', 'C', 'C', 'R', 'R'];
++
++        if ($this->mostrarManejo) {
++            $anchos = self::ANCHOS_MANEJO;
++            $manejo = ['', ''];
++            if ($this->tieneManejo($item)) {
++                $manejo = [
++                    rtrim(rtrim(number_format((float)$item['cantidad_manejo'], 6, '.', ','), '0'), '.'),
++                    fpdf_utf8($item['unidad_manejo']),
++                ];
++            }
++            $celdas = [$nombre, ...$manejo, ...$venta];
++            $alineaciones = ['L', 'C', 'C', 'C', 'C', 'R', 'R'];
++        }
++
++        $this->SetFont('Arial', '', 8);
++        $ultima = count($celdas) - 1;
++        foreach ($celdas as $i => $texto) {
++            $ancho = $anchos[$i];
++            $anchoTexto = $this->GetStringWidth($texto);
++            if ($anchoTexto > $ancho - 2) {
++                $this->SetFontSize(8 * ($ancho - 2) / $anchoTexto);
++            }
++            $this->Cell($ancho, 6, $texto, 1, $i === $ultima ? 1 : 0, $alineaciones[$i]);
++            $this->SetFontSize(8);
++        }
++    }
++
++    private function tieneManejo(array $item): bool
++    {
++        return isset($item['cantidad_manejo']) && trim((string)($item['unidad_manejo'] ?? '')) !== '';
++    }
++
+     function Footer() {
+         $this->SetY(-12);
+         $this->SetFont('Arial', 'I', 8);
+--- a/api/ventas.php
++++ b/api/ventas.php
+@@ -219,18 +219,8 @@
+     $pdf->AddPage();
+ 
+     // 4. Imprimir las partidas (Productos) en la tabla del PDF
+-    $pdf->SetFont('Arial', '', 8);
+     foreach ($items as $it) {
+-        $pdf->Cell(85, 6, fpdf_utf8($it['producto'] . ' (SKU: ' . ($it['codigo'] ?? 'S/C') . ')'), 1, 0, 'L');
+-        $pdf->Cell(25, 6, number_format((float)$it['cantidad'], 3), 1, 0, 'C');
+-        $pdf->Cell(25, 6, fpdf_utf8($it['unidad'] ?? 'pza'), 1, 0, 'C');
+-        $pdf->Cell(25, 6, '$' . number_format((float)$it['precio'], 2), 1, 0, 'R');
+-        $pdf->Cell(30, 6, '$' . number_format((float)$it['importe'], 2), 1, 1, 'R');
+-        if ($it['cantidad_manejo'] !== null && !empty($it['unidad_manejo'])) {
+-            $cantidadManejo = rtrim(rtrim(number_format((float)$it['cantidad_manejo'], 6, '.', ','), '0'), '.');
+-            $unidadManejo = $it['unidad_manejo'] === 'costal' ? 'costal(es)' : $it['unidad_manejo'];
+-            $pdf->Cell(190, 5, fpdf_utf8("Equivalencia: {$cantidadManejo} {$unidadManejo}"), 1, 1, 'L');
+-        }
++        $pdf->partida($it);
+     }
+ 
+     // 5. Imprimir el Total General de la Venta

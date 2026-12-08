@@ -1,5 +1,6 @@
 import { initReportTable } from '../utils/report-table.js';
 import Toast from '../utils/toast.js';
+import {  formatearMoneda } from "../utils/ui.js";
 
 let tabla;
 let sucursales = [];
@@ -104,7 +105,7 @@ async function abrirFormulario(gasto = null) {
         <select id="gasto-forma-pago" class="selectpicker w-100" data-live-search="true" required></select></div>
       </div>
       <div class="row">
-        <div class="col-md-4 mb-3"><label class="form-label" for="gasto-monto">Monto *</label><input id="gasto-monto" class="form-control" type="number" min="0.01" step="0.01" required value="${editing ? Number(gasto.monto).toFixed(2) : ''}"></div>
+        <div class="col-md-4 mb-3"><label class="form-label" for="gasto-monto">Monto *</label><input id="gasto-monto" class="form-control" type="number" min="0.01" step="0.01" required value="${editing ? formatearMoneda(gasto.monto) : ''}"></div>
         <div class="col-md-4 mb-3"><label class="form-label" for="gasto-fecha">Fecha *</label><input id="gasto-fecha" class="form-control" type="date" required value="${escapeHtml(editing ? gasto.fecha : localToday)}"></div>
         <div class="col-md-4 mb-3"><label class="form-label" for="gasto-folio">No. folio / factura</label><input id="gasto-folio" class="form-control" maxlength="100" value="${escapeHtml(gasto?.folio || '')}"></div>
       </div>
@@ -208,7 +209,7 @@ $(document).ready(async () => {
     { data: 'categoria', title: 'Categoría' },
     { data: 'descripcion', title: 'Descripción' }, 
     { data: 'folio', title: 'Folio / factura', render: (value) => value || '<span class="text-muted">—</span>' },
-    { data: 'monto', title: 'Monto', render: (value) => `<strong>$${Number(value || 0).toFixed(2)}</strong>` },
+    { data: 'monto', title: 'Monto', render: (value) => `<strong>${formatearMoneda(value)}</strong>` },
     { data: 'usuario', title: 'Registró' },
     { data: null, title: 'Comprobante', orderable: false, render: (data, type, row) => row.comprobante_url
       ? `<a class="btn btn-outline-secondary btn-sm" href="${SUPABASE_STORAGE_URL + escapeHtml(row.comprobante_url)}" target="_blank" rel="noopener noreferrer" title="Ver comprobante"><i class="fa-solid fa-paperclip"></i></a>`

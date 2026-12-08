@@ -49,6 +49,23 @@ async function modalFerreteria(values = {}, id = null) {
           <option value="2">Reporte pdf</option>
         </select></div>
       </div>
+      <div class="row align-items-end">
+        <div class="col-md-6 mb-3">
+          <label for="fer_manejo" class="form-label">Unidad de manejo preferida</label>
+          <select id="fer_manejo" class="form-select">
+            <option value="">Usar la primera equivalencia del producto</option>
+            ${(values.unidades_manejo || []).map(u => `<option value="${Number(u.id)}" ${Number(u.id) === Number(values.id_unidad_manejo_preferida) ? 'selected' : ''}>${escapeHtml(u.nombre)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="col-md-6 mb-3 form-check">
+          <input id="fer_manejo_inventario" type="checkbox" class="form-check-input" ${Number(values.mostrar_manejo_inventario) === 1 ? 'checked' : ''}>
+          <label for="fer_manejo_inventario" class="form-check-label">Mostrar equivalencia en inventario</label>
+        </div>
+        <div class="col-md-6 mb-3 form-check">
+          <input id="fer_manejo_ticket" type="checkbox" class="form-check-input" ${Number(values.mostrar_manejo_ticket) === 1 ? 'checked' : ''}>
+          <label for="fer_manejo_ticket" class="form-check-label">Mostrar equivalencia en tickets nuevos</label>
+        </div>
+      </div>
     </div>`,
     showCancelButton: true,
     didOpen: () => inicializarSelectpicker(Swal.getPopup()),
@@ -69,6 +86,9 @@ async function modalFerreteria(values = {}, id = null) {
       form.append('regimen_fiscal', $('#fer_regimen').val().trim());
       form.append('uso_cfdi', $('#fer_uso').val().trim());
       form.append('tipo_reporte', $('#fer_tipo_reporte').val().trim());
+      form.append('id_unidad_manejo_preferida', $('#fer_manejo').val());
+      form.append('mostrar_manejo_inventario', $('#fer_manejo_inventario').prop('checked') ? '1' : '0');
+      form.append('mostrar_manejo_ticket', $('#fer_manejo_ticket').prop('checked') ? '1' : '0');
       if ($('#fer_logo')[0].files[0]) form.append('logo', $('#fer_logo')[0].files[0]);
       return form;
     }

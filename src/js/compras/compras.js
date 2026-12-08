@@ -1,5 +1,6 @@
 import { initReportTable } from '../utils/report-table.js';
 import Toast from '../utils/toast.js';
+import {  formatearMoneda } from "../utils/ui.js";
 
 let tabla;
 let itemsCompra = [];
@@ -35,14 +36,14 @@ function renderItemsCompra() {
       <td><strong>${item.nombre}</strong></td>
       <td><code>${item.codigo || 'S/C'}</code></td>
       <td class="text-center"><input class="form-control form-control-sm compra-cantidad" type="number" min="0.001" step="0.001" value="${item.cantidad}" data-index="${index}"></td>
-      <td class="text-end"><input class="form-control form-control-sm text-end compra-costo" type="number" min="0" step="0.01" value="${item.precio_compra.toFixed(2)}" data-index="${index}"></td>
-      <td class="text-end fw-bold importe-compra" data-index="${index}">$${importe.toFixed(2)}</td>
+      <td class="text-end"><input class="form-control form-control-sm text-end compra-costo" type="number" min="0" step="0.01" value="${formatearMoneda(item.precio_compra)}" data-index="${index}"></td>
+      <td class="text-end fw-bold importe-compra" data-index="${index}">${formatearMoneda(importe)}</td>
       <td class="text-center"><button class="btn btn-outline-danger btn-sm quitar-item-compra" data-index="${index}" title="Eliminar"><i class="fa-solid fa-xmark"></i></button></td>
     </tr>`;
   }).join('');
 
   tbody.html(html);
-  $('#compra-total').text(`$${total.toFixed(2)}`);
+  $('#compra-total').text(`${formatearMoneda(total)}`);
 }
 
 function actualizarTotalesCompra() {
@@ -50,9 +51,9 @@ function actualizarTotalesCompra() {
   itemsCompra.forEach((item, index) => {
     const importe = item.cantidad * item.precio_compra;
     total += importe;
-    $(`.importe-compra[data-index="${index}"]`).text(`$${importe.toFixed(2)}`);
+    $(`.importe-compra[data-index="${index}"]`).text(`${formatearMoneda(importe)}`);
   });
-  $('#compra-total').text(`$${total.toFixed(2)}`);
+  $('#compra-total').text(`${formatearMoneda(total)}`);
 }
 
 function agregarItemCompra(producto) {
@@ -75,7 +76,7 @@ function buscarProductosCompra(termino) {
       resultados.html('<div class="list-group-item text-muted">No se encontraron productos</div>').show();
       return;
     }
-    resultados.html((resp.data || []).map((producto) => `<button type="button" class="list-group-item list-group-item-action resultado-producto-compra" data-producto='${JSON.stringify(producto)}'><strong>${producto.nombre}</strong><br><small>SKU: ${producto.codigo || 'S/C'} | Costo actual: $${parseFloat(producto.precio_compra || 0).toFixed(2)}</small></button>`).join('')).show();
+    resultados.html((resp.data || []).map((producto) => `<button type="button" class="list-group-item list-group-item-action resultado-producto-compra" data-producto='${JSON.stringify(producto)}'><strong>${producto.nombre}</strong><br><small>SKU: ${producto.codigo || 'S/C'} | Costo actual: $${formatearMoneda(parseFloat(producto.precio_compra || 0))}</small></button>`).join('')).show();
   }, 'json');
 }
 
@@ -119,11 +120,11 @@ function verDetalleCompra(id) {
   $.get(BASE_URL + 'api/compras.php?tipo=detalle&id=' + id, (resp) => {
     if (!resp.estatus) return Toast.fire({ icon: 'error', title: resp.mensaje });
     const compra = resp.data.compra;
-    const rows = (resp.data.items || []).map((item) => `<tr><td>${item.producto}<br><small class="text-muted">SKU: ${item.codigo || 'S/C'}</small></td><td class="text-center">${parseFloat(item.cantidad).toFixed(2)} ${item.unidad || 'pza'}</td><td class="text-end">$${parseFloat(item.precio_unitario).toFixed(2)}</td><td class="text-end fw-bold">$${parseFloat(item.importe).toFixed(2)}</td></tr>`).join('');
+    const rows = (resp.data.items || []).map((item) => `<tr><td>${item.producto}<br><small class="text-muted">SKU: ${item.codigo || 'S/C'}</small></td><td class="text-center">${formatearMoneda(parseFloat(item.cantidad))} ${item.unidad || 'pza'}</td><td class="text-end">${formatearMoneda(parseFloat(item.precio_unitario))}</td><td class="text-end fw-bold">${formatearMoneda(parseFloat(item.importe))}</td></tr>`).join('');
     Swal.fire({
       title: 'Compra ' + compra.folio,
       width: '720px',
-      html: `<div class="text-start"><p class="mb-1"><strong>Proveedor:</strong> ${compra.proveedor || 'N/D'}</p><p class="mb-1"><strong>Factura/Remisión:</strong> ${compra.numero_documento || 'N/D'}</p><p class="mb-1"><strong>Fecha:</strong> ${compra.fecha_compra} | <strong>Pago:</strong> ${compra.forma_pago || 'N/D'}</p><p><strong>Registró:</strong> ${compra.usuario || 'N/D'}</p><div class="table-responsive"><table class="table table-sm table-striped"><thead><tr><th>Producto</th><th>Cant.</th><th class="text-end">Costo</th><th class="text-end">Importe</th></tr></thead><tbody>${rows}</tbody></table></div><div class="d-flex justify-content-between h4 fw-bold"><span>Total:</span><span>$${parseFloat(compra.total).toFixed(2)}</span></div>${compra.observaciones ? `<p class="mt-2 mb-0"><strong>Observaciones:</strong> ${compra.observaciones}</p>` : ''}</div>`,
+      html: `<div class="text-start"><p class="mb-1"><strong>Proveedor:</strong> ${compra.proveedor || 'N/D'}</p><p class="mb-1"><strong>Factura/Remisión:</strong> ${compra.numero_documento || 'N/D'}</p><p class="mb-1"><strong>Fecha:</strong> ${compra.fecha_compra} | <strong>Pago:</strong> ${compra.forma_pago || 'N/D'}</p><p><strong>Registró:</strong> ${compra.usuario || 'N/D'}</p><div class="table-responsive"><table class="table table-sm table-striped"><thead><tr><th>Producto</th><th>Cant.</th><th class="text-end">Costo</th><th class="text-end">Importe</th></tr></thead><tbody>${rows}</tbody></table></div><div class="d-flex justify-content-between h4 fw-bold"><span>Total:</span><span>${formatearMoneda(parseFloat(compra.total))}</span></div>${compra.observaciones ? `<p class="mt-2 mb-0"><strong>Observaciones:</strong> ${compra.observaciones}</p>` : ''}</div>`,
       confirmButtonText: 'Cerrar'
     });
   }, 'json');
@@ -156,7 +157,7 @@ $(document).ready(function () {
     { data: 'fecha_compra', title: 'Fecha' },
     { data: 'proveedor', title: 'Proveedor' },
     { data: 'forma_pago', title: 'Forma de pago' },
-    { data: 'total', title: 'Total', render: (value) => `<strong>$${parseFloat(value || 0).toFixed(2)}</strong>` },
+    { data: 'total', title: 'Total', render: (value) => `<strong>${formatearMoneda(value)}</strong>` },
     { data: 'usuario', title: 'Registró', render: (value) => value || 'N/D' },
     { data: null, title: 'Acciones', orderable: false, render: (data, type, row) => `<button class="btn btn-info btn-sm text-white" onclick="verDetalleCompra(${row.id})"><i class="fa-solid fa-eye me-1"></i> Detalle</button>` }
   ];

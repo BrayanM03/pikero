@@ -1,4 +1,6 @@
+import { camposManejo, datosManejo, iniciarManejo, textoManejo } from '../utils/unidad-manejo.js';
 import { initReportTable } from '../utils/report-table.js';
+import { formatearMoneda } from '../utils/ui.js';
 import Toast from '../utils/toast.js';
 
 let tabla; 
@@ -86,9 +88,9 @@ function modalKardex(id_producto, nombreProducto) {
           <tr>
             <td><small>${m.fecha_registro}</small></td>
             <td><span class="badge ${badgeColor}">${m.tipo}</span></td>
-            <td>${parseFloat(m.cantidad).toFixed(2)}</td>
-            <td>${parseFloat(m.existencia_antes).toFixed(2)}</td>
-            <td><strong>${parseFloat(m.existencia_despues).toFixed(2)}</strong></td>
+            <td>${formatearMoneda(parseFloat(m.cantidad))}</td>
+            <td>${formatearMoneda(parseFloat(m.existencia_antes))}</td>
+            <td><strong>${formatearMoneda(parseFloat(m.existencia_despues))}</strong></td>
             <td><small>${m.referencia || '-'}</small></td>
           </tr>`;
       });
@@ -222,6 +224,7 @@ function modalEditarProductoInventario(producto) {
               </select>
             </div>
           </div>
+          ${camposManejo('inv_editar', producto, unidadesList)}
         </div>
       </div>
     </div>
@@ -456,6 +459,7 @@ function modalEditarProductoInventario(producto) {
     focusConfirm: false,
  
     didOpen: () => {
+      iniciarManejo('inv_editar');
       const $id = (id) => document.getElementById(id);
  
       const dinero = (valor) =>
@@ -562,6 +566,7 @@ function modalEditarProductoInventario(producto) {
         id_categoria: $id('inv_editar_categoria').value || '',
         id_marca: $id('inv_editar_marca').value || '',
         id_unidad: $id('inv_editar_unidad').value || '',
+        ...datosManejo('inv_editar'),
  
         // Costos
         precio_compra: precioCompra,
@@ -672,6 +677,7 @@ function modalNuevoProductoInventario() {
               </select>
             </div>
           </div>
+          ${camposManejo('inv_prod', {}, unidadesList)}
         </div>
       </div>
     </div>
@@ -901,6 +907,7 @@ function modalNuevoProductoInventario() {
     focusConfirm: false,
 
     didOpen: () => {
+      iniciarManejo('inv_prod');
       const $id = id => document.getElementById(id);
 
       const dinero = valor =>
@@ -1038,6 +1045,7 @@ function modalNuevoProductoInventario() {
         id_categoria: $id('inv_prod_categoria').value || null,
         id_marca: $id('inv_prod_marca').value || null,
         id_unidad: $id('inv_prod_unidad').value || null,
+        ...datosManejo('inv_prod'),
 
         // Inventario y costos
         precio_compra: precioCompra,
@@ -1110,23 +1118,25 @@ $(document).ready(function () {
     { data: 'id_producto', title: '#' },
     { data: 'codigo', title: 'Código / SKU', render: (d) => d ? `<code>${d}</code>` : '<span class="text-muted">S/C</span>' },
     { data: 'producto', title: 'Producto' },
-    { data: 'precio_compra', title: 'Costo' },
-    { data: 'precio_venta', title: 'Precio venta' },
+    { data: 'precio_compra', title: 'Costo', render: (d) => d ? `${formatearMoneda(parseFloat(d))}` : '<span class="text-muted">-</span>' },
+    { data: 'precio_venta', title: 'Precio venta', render: (d) => d ? `${formatearMoneda(parseFloat(d))}` : '<span class="text-muted">-</span>' },
     { data: 'categoria', title: 'Categoría', render: (d) => d || '<span class="text-muted">-</span>' },
     { data: 'marca', title: 'Marca', render: (d) => d || '<span class="text-muted">-</span>' },
     {
       data: 'existencia',
       title: 'Existencia',
       render: (d, type, row) => {
-        const stock = parseFloat(d || 0);
-        const min = parseFloat(row.minimo || 5);
-        const u = row.unidad || 'pza';
-        if (stock <= 0) return `<span class="badge bg-danger">Agotado (0 ${u})</span>`;
-        if (stock <= min) return `<span class="badge bg-warning text-dark">${stock} ${u} (Bajo)</span>`;
-        return `<span class="badge bg-success">${stock} ${u}</span>`;
+        const stock = Number(d ?? 0);
+        if (type !== 'display') return stock;
+        const minimo = Number(row.minimo ?? 5);
+        const unidad = escaparHtmlInventario(row.unidad || 'pza');
+        const manejo = textoManejo(row);
+        const color = stock <= 0 ? 'bg-danger' : stock <= minimo ? 'bg-warning text-dark' : 'bg-success';
+        const etiqueta = stock <= 0 ? `Agotado (0 ${unidad})` : `${stock} ${unidad}${stock <= minimo ? ' (Bajo)' : ''}`;
+        return `<span class="badge ${color}">${etiqueta}</span>${manejo ? `<small class="d-block text-muted">${manejo}</small>` : ''}`;
       }
     },
-    { data: 'minimo', title: 'Mínimo', render: (d, type, row) => `${parseFloat(d || 5).toFixed(0)} ${row.unidad || ''}` },
+    { data: 'minimo', title: 'Mínimo', render: (d, type, row) => `${Number(d ?? 5)} ${escaparHtmlInventario(row.unidad || '')}` },
     {
       data: null,
       title: 'Acciones',

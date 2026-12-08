@@ -3,6 +3,8 @@ require_once __DIR__ . '/../config/conexion.php';
 require_once __DIR__ . '/Tenant.php';
 require_once __DIR__ . '/ReportDateRange.php';
 
+require_once __DIR__ . '/UnidadManejo.php';
+
 class ReportService {
     private Database $db;
     private ?int $ferreteria;
@@ -66,8 +68,8 @@ class ReportService {
             'default' => 'g.fecha'
         ],
         'inventario' => [
-            'select' => 'p.id AS id_producto, p.codigo, p.nombre AS producto, c.nombre AS categoria, m.nombre AS marca, un.abreviatura AS unidad, p.precio_compra, p.precio_venta, COALESCE(i.existencia, 0) AS existencia, COALESCE(i.minimo, 5) AS minimo, p.fecha_registro',
-            'from' => 'productos p LEFT JOIN categorias c ON c.id = p.id_categoria LEFT JOIN marcas m ON m.id = p.id_marca LEFT JOIN unidades un ON un.id = p.id_unidad LEFT JOIN inventario i ON i.id_producto = p.id AND i.id_ferreteria = p.id_ferreteria AND i.id_sucursal = :join_sucursal',
+            'select' => 'p.id AS id_producto, p.codigo, p.nombre AS producto, c.nombre AS categoria, m.nombre AS marca, un.abreviatura AS unidad, p.precio_compra, p.precio_venta, COALESCE(i.existencia, 0) AS existencia, COALESCE(i.minimo, 5) AS minimo, p.fecha_registro, p.equivalencias_manejo, p.id_unidad AS id_unidad_base, f.id_unidad_manejo_preferida, f.mostrar_manejo_inventario',
+            'from' => 'productos p JOIN ferreterias f ON f.id = p.id_ferreteria LEFT JOIN categorias c ON c.id = p.id_categoria LEFT JOIN marcas m ON m.id = p.id_marca LEFT JOIN unidades un ON un.id = p.id_unidad LEFT JOIN inventario i ON i.id_producto = p.id AND i.id_ferreteria = p.id_ferreteria AND i.id_sucursal = :join_sucursal',
             'scope' => 'p.id_ferreteria = :ferreteria AND p.estatus = 1', 'date' => 'p.fecha_registro',
             'search' => ['p.codigo', 'p.nombre', 'c.nombre', 'm.nombre'],
             'filters' => [
@@ -133,6 +135,13 @@ class ReportService {
         $limit = min(500, max(1, (int)($request['length'] ?? 10)));
         $sql = "SELECT {$config['select']} FROM {$config['from']} WHERE {$where} ORDER BY {$sort} {$direction} LIMIT {$offset}, {$limit}";
         $rows = $this->db->select($sql, $params);
+        if ($module === 'inventario' && !empty($rows[0]['mostrar_manejo_inventario'])) {
+            $unidades = array_column(UnidadManejo::catalogo($this->db, $this->ferreteria), null, 'id');
+            foreach ($rows as &$row) {
+                $row = array_merge($row, UnidadManejo::convertir($row['existencia'], $row, $unidades, true));
+            }
+            unset($row);
+        }
         return ['draw' => (int)($request['draw'] ?? 1), 'recordsTotal' => $total, 'recordsFiltered' => $filtered, 'data' => $rows];
     }
 

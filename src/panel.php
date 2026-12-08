@@ -9,6 +9,11 @@ if (!$respuesta['estatus']) {
     $respuesta = $panel_model->resumen();
 }
 $resumen_panel = $respuesta['data'];
+$panel_trigos = $panel_model->variante() === 'trigos_maices';
+
+$historico = $panel_trigos
+    ? ($resumen_panel['periodo'] === 'all' ? $resumen_panel : $panel_model->indicadoresHistoricos())
+    : [];
 $periodo = $resumen_panel['periodo'];
 $inicioPeriodo = $resumen_panel['inicio_periodo'];
 $ultimoDia = $resumen_panel['fin_periodo']?->modify('-1 day');
@@ -39,6 +44,8 @@ $ventas_periodo     = $num($resumen_panel['ventas_hoy'] ?? 0);
 $gastos_periodo     = $num($resumen_panel['gastos_hoy'] ?? 0);
 $utilidad_bruta = $num($resumen_panel['utilidad'] ?? 0);
 $margen         = $ventas_periodo > 0 ? ($utilidad_bruta / $ventas_periodo) * 100 : 0;
+$tickets_periodo = $resumen_panel['cantidad_ventas_hoy'];
+$tickets_con_utilidad = $resumen_panel['tickets_con_utilidad'];
 
 $cred_total     = $num($resumen_panel['creditos_pendientes'] ?? 0);
 $cred_vencido   = $num($resumen_panel['creditos_vencidos'] ?? 0);
@@ -165,6 +172,16 @@ button.pk-card{ cursor:pointer; font:inherit; }
 .pk-badge.is-neg{ background:#fef2f2; color:#b91c1c; }
 .pk-badge.is-warn{ background:#fffbeb; color:#b45309; }
 
+/* Filas de indicadores y desglose por producto */
+.pk-kpis{ display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:1rem; }
+.pk-kpis .pk-value{ overflow-wrap:anywhere; }
+.pk-kpis .pk-foot{ flex-wrap:wrap; }
+.pk-productos{ border-top:1px solid var(--pk-line); margin:.75rem 0 0; padding:.65rem 0 0; font-size:.82rem; }
+.pk-productos div{ display:flex; align-items:baseline; justify-content:space-between; gap:.5rem; }
+.pk-productos dt{ font-weight:500; color:var(--pk-muted); }
+.pk-productos dd{ font-weight:600; margin:0; white-space:nowrap; }
+.pk-seccion-kpi{ font-size:1rem; font-weight:700; margin:0 0 .75rem; }
+
 .pk-a-green{ --pk-accent:var(--pk-g-green); }
 .pk-a-coral{ --pk-accent:var(--pk-g-coral); }
 .pk-a-violet{ --pk-accent:var(--pk-g-violet); }
@@ -284,6 +301,13 @@ button.pk-card{ cursor:pointer; font:inherit; }
                         </div>
                     </div>
 
+                    <?php if ($panel_trigos): ?>
+                        <section class="mb-4" aria-labelledby="trigos-historico">
+                            <h2 id="trigos-historico" class="pk-seccion-kpi">Todo el historial</h2>
+                            <?php $indicadores = $historico; include __DIR__ . '/vistas/panel/indicadores-trigos.php'; ?>
+                        </section>
+                        <h2 id="trigos-periodo" class="pk-seccion-kpi">Periodo seleccionado</h2>
+                    <?php endif; ?>
                     <form method="get" id="panel-filtros" class="mb-3 d-flex flex-wrap align-items-end gap-2">
                         <div>
                             <label class="form-label small mb-1" for="panel-periodo">Periodo</label>
@@ -321,9 +345,14 @@ button.pk-card{ cursor:pointer; font:inherit; }
                         <div class="alert alert-warning mt-2" role="alert"><?= htmlspecialchars($errorPeriodo) ?>. Se muestran los datos de hoy.</div>
                     <?php endif; ?>
 
+                    <?php if ($panel_trigos): ?>
+                        <section class="mb-4" aria-labelledby="trigos-periodo">
+                            <?php $indicadores = $resumen_panel; include __DIR__ . '/vistas/panel/indicadores-trigos.php'; ?>
+                        </section>
+                    <?php else: ?>
                     <!-- Tarjetas principales (clic = desglose) -->
-                    <div class="row g-3 mb-3">
-                        <div class="col-xl-3 col-md-6">
+                    <div class="pk-kpis mb-3">
+                        <div>
                             <button type="button" class="pk-card pk-clickable pk-a-green" data-bs-toggle="modal" data-bs-target="#modal-ventas">
                                 <div class="d-flex justify-content-between align-items-start gap-2">
                                     <div>
@@ -339,7 +368,16 @@ button.pk-card{ cursor:pointer; font:inherit; }
                             </button>
                         </div>
 
-                        <div class="col-xl-3 col-md-6">
+                        <div>
+                            <div class="pk-card pk-a-blue">
+                                <p class="pk-label">Costo de lo vendido<?= $etiquetaPeriodo ?></p>
+                                <p class="pk-value"><?= $resumen_panel['costo_ventas'] === null && $tickets_periodo > 0 ? 'Sin datos' : $money($resumen_panel['costo_ventas']) ?></p>
+                                <?php if ($resumen_panel['tickets_con_costo'] < $tickets_periodo): ?>
+                                    <p class="pk-foot mb-0"><?= $resumen_panel['tickets_con_costo'] ?> de <?= $tickets_periodo ?> tickets con costo</p>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                        <div>
                             <div class="pk-card pk-a-coral">
                                 <div class="d-flex justify-content-between align-items-start gap-2">
                                     <div>
@@ -352,52 +390,38 @@ button.pk-card{ cursor:pointer; font:inherit; }
                             </div>
                         </div>
 
-                        <div class="col-xl-3 col-md-6">
+                        <div>
                             <button type="button" class="pk-card pk-clickable pk-a-violet" data-bs-toggle="modal" data-bs-target="#modal-utilidad">
                                 <div class="d-flex justify-content-between align-items-start gap-2">
                                     <div>
                                         <p class="pk-label">Utilidad bruta estimada<?= $etiquetaPeriodo ?></p>
-                                        <p class="pk-value"><?= $money($utilidad_bruta) ?></p>
+                                        <p class="pk-value"><?= $tickets_con_utilidad === 0 && $tickets_periodo > 0 ? 'Sin datos' : $money($utilidad_bruta) ?></p>
                                     </div>
                                     <span class="pk-icon"><i data-feather="trending-up"></i></span>
                                 </div>
                                 <div class="pk-foot">
-                                    <span class="pk-badge <?= $utilidad_bruta < 0 ? 'is-neg' : '' ?>"><?= number_format($margen, 1) ?>% margen</span>
+                                    <?php if ($tickets_con_utilidad < $tickets_periodo): ?>
+                                        <span class="pk-badge is-warn">Utilidad parcial · <?= $tickets_con_utilidad ?> de <?= $tickets_periodo ?> tickets</span>
+                                    <?php else: ?>
+                                        <span class="pk-badge <?= $utilidad_bruta < 0 ? 'is-neg' : '' ?>"><?= number_format($margen, 1) ?>% margen</span>
+                                    <?php endif; ?>
                                     <span class="pk-more">Ver desglose <i data-feather="chevron-right"></i></span>
                                 </div>
                             </button>
                         </div>
 
-                        <div class="col-xl-3 col-md-6">
-                            <?php if ($puede_ver_creditos): ?>
-                                <button type="button" class="pk-card pk-clickable pk-a-amber" id="abrir-creditos" aria-haspopup="dialog">
-                            <?php else: ?>
-                                <div class="pk-card pk-a-amber">
-                            <?php endif; ?>
-                                <div class="d-flex justify-content-between align-items-start gap-2">
-                                    <div>
-                                        <p class="pk-label">Saldo pendiente actual</p>
-                                        <p class="pk-value"><?= $money($cred_total) ?></p>
-                                    </div>
-                                    <span class="pk-icon"><i data-feather="file-text"></i></span>
-                                </div>
-                                <div class="pk-foot">
-                                    <span class="pk-badge <?= $cred_vencido > 0 ? 'is-warn' : '' ?>"><?= $cred_vencido > 0 ? $money($cred_vencido) . ' vencido' : 'Sin vencidos' ?></span>
-                                    <?php if ($puede_ver_creditos): ?>
-                                        <span class="pk-more">Ver desglose <i data-feather="chevron-right"></i></span>
-                                    <?php endif; ?>
-                                </div>
-                            <?php if ($puede_ver_creditos): ?>
-                                </button>
-                            <?php else: ?>
-                                </div>
-                            <?php endif; ?>
-                        </div>
+                        <?php include __DIR__ . '/vistas/panel/saldo-pendiente.php'; ?>
                     </div>
+                    <?php endif; ?>
 
                     <!-- Tarjetas secundarias -->
                     <div class="row g-3 mb-4">
-                        <div class="col-xl-4 col-md-6">
+                        <?php if ($panel_trigos): ?>
+                            <div class="col-xl-3 col-md-6">
+                                <?php include __DIR__ . '/vistas/panel/saldo-pendiente.php'; ?>
+                            </div>
+                        <?php endif; ?>
+                        <div class="col-xl-<?= $panel_trigos ? 3 : 4 ?> col-md-6">
                             <div class="pk-card pk-compact pk-a-blue">
                                 <span class="pk-icon"><i data-feather="package"></i></span>
                                 <div>
@@ -407,7 +431,7 @@ button.pk-card{ cursor:pointer; font:inherit; }
                                 </div>
                             </div>
                         </div>
-                        <div class="col-xl-4 col-md-6">
+                        <div class="col-xl-<?= $panel_trigos ? 3 : 4 ?> col-md-6">
                             <div class="pk-card pk-compact pk-a-teal">
                                 <span class="pk-icon"><i data-feather="users"></i></span>
                                 <div>
@@ -417,7 +441,7 @@ button.pk-card{ cursor:pointer; font:inherit; }
                                 </div>
                             </div>
                         </div>
-                        <div class="col-xl-4 col-md-12">
+                        <div class="col-xl-<?= $panel_trigos ? 3 : 4 ?> <?= $panel_trigos ? 'col-md-6' : 'col-md-12' ?>">
                             <div class="pk-card pk-compact <?= $caja_abierta ? 'pk-a-green' : 'pk-a-slate' ?>">
                                 <span class="pk-icon"><i data-feather="<?= $caja_abierta ? 'unlock' : 'lock' ?>"></i></span>
                                 <div>

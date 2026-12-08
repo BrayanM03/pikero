@@ -219,13 +219,8 @@ if ($tipo === 'pdf') {
     $pdf->AddPage();
 
     // 4. Imprimir las partidas (Productos) en la tabla del PDF
-    $pdf->SetFont('Arial', '', 8);
     foreach ($items as $it) {
-        $pdf->Cell(85, 6, fpdf_utf8($it['producto'] . ' (SKU: ' . ($it['codigo'] ?? 'S/C') . ')'), 1, 0, 'L');
-        $pdf->Cell(25, 6, number_format((float)$it['cantidad'], 2), 1, 0, 'C');
-        $pdf->Cell(25, 6, fpdf_utf8($it['unidad'] ?? 'pza'), 1, 0, 'C');
-        $pdf->Cell(25, 6, '$' . number_format((float)$it['precio'], 2), 1, 0, 'R');
-        $pdf->Cell(30, 6, '$' . number_format((float)$it['importe'], 2), 1, 1, 'R');
+        $pdf->partida($it);
     }
 
     // 5. Imprimir el Total General de la Venta

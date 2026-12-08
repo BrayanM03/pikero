@@ -187,8 +187,8 @@ $es_catalogos = in_array($modulo_actual, $modulos_catalogos, true);
         </ul>
 
          <div class="sidebar-cta">
-            <div class="sidebar-cta-content text-center">
-                <img src="<?= SUPABASE_URL."/storage/v1/object/public/pikero_public/" . $_SESSION['logo_ferreteria'];?>" onerror="this.src='<?= STATIC_URL; ?>img/logo_pajaro.png';"  style="width: 90px; border-radius: 8px;">
+            <div class="sidebar-cta-content text-center"> 
+                <img src="<?= SUPABASE_STORAGE_URL . $_SESSION['logo_ferreteria'];?>" onerror="this.src='<?= STATIC_URL; ?>img/logo_pajaro.png';"  style="width: 90px; border-radius: 8px;">
                 <strong class="d-inline-block mb-2 mt-3"><?= $_SESSION['ferreteria']?></strong>
             </div>
             <div class="sidebar-cta-content">

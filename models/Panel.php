@@ -35,30 +35,7 @@ class Panel {
         }
 
         $tenant = [$this->id_ferreteria, $this->id_sucursal];
-        $params = $tenant;
-        $limiteVentas = '';
-        $limiteGastos = '';
-        if ($rango['inicio'] !== null) {
-            $params[] = $rango['inicio']->format('Y-m-d H:i:s');
-            $params[] = $rango['fin']->format('Y-m-d H:i:s');
-            $limiteVentas = ' AND fecha_registro >= ? AND fecha_registro < ?';
-            $limiteGastos = ' AND fecha >= ? AND fecha < ?';
-        }
-
-        $ventas = $this->db->select(
-            'SELECT COUNT(*) AS cantidad,
-                COALESCE(SUM(costo), 0) AS costo,
-                COALESCE(SUM(utilidad), 0) AS utilidad,
-                COALESCE(SUM(total), 0) AS total
-             FROM ventas WHERE id_ferreteria = ? AND id_sucursal = ? AND estatus <> 0' . $limiteVentas,
-            $params
-        );
-
-        $gastos = $this->db->select(
-            'SELECT COALESCE(SUM(monto), 0) AS total
-             FROM gastos WHERE id_ferreteria = ? AND id_sucursal = ? AND estatus = 1' . $limiteGastos,
-            $params
-        );
+        $indicadores = $this->indicadoresPeriodo($rango);
 
         $productos = $this->db->select(
             'SELECT COUNT(*) AS total FROM productos WHERE id_ferreteria = ? AND estatus = 1',
@@ -100,10 +77,7 @@ class Panel {
                 'periodo' => $rango['periodo'],
                 'inicio_periodo' => $rango['inicio'],
                 'fin_periodo' => $rango['fin'],
-                'ventas_hoy' => (float)($ventas[0]['total'] ?? 0),
-                'gastos_hoy' => (float)($gastos[0]['total'] ?? 0),
-                'utilidad' => (float)($ventas[0]['utilidad'] ?? 0),
-                'cantidad_ventas_hoy' => (int)($ventas[0]['cantidad'] ?? 0),
+                ...$indicadores,
                 'productos' => (int)($productos[0]['total'] ?? 0),
                 'clientes' => (int)($clientes[0]['total'] ?? 0),
                 'caja_abierta' => !empty($cajas),
@@ -114,8 +88,86 @@ class Panel {
                     $pagosTurno
                 ),
                 'caja' => $cajas[0] ?? null
-            ]
+            ] 
         ];
+    }
+
+    public function variante(): string {
+        $asignaciones = [
+            3 => [5 => 'trigos_maices'],
+        ];
+
+        return $asignaciones[$this->id_ferreteria][(int)($_SESSION['id_rol'] ?? 0)] ?? 'estandar';
+    }
+
+    public function indicadoresHistoricos(): array {
+        return $this->indicadoresPeriodo($this->resolverPeriodo(['periodo' => 'all']));
+    }
+
+    private function indicadoresPeriodo(array $rango): array {
+        $params = [$this->id_ferreteria, $this->id_sucursal];
+        $limiteVentas = '';
+        $limiteGastos = '';
+        $limiteCompras = '';
+        if ($rango['inicio'] !== null) {
+            $params[] = $rango['inicio']->format('Y-m-d H:i:s');
+            $params[] = $rango['fin']->format('Y-m-d H:i:s');
+            $limiteVentas = ' AND v.fecha_registro >= ? AND v.fecha_registro < ?';
+            $limiteGastos = ' AND fecha >= DATE(?) AND fecha < DATE(?)';
+            $limiteCompras = ' AND fecha_compra >= DATE(?) AND fecha_compra < DATE(?)';
+        }
+
+        $ventasValidas = " WHERE v.id_ferreteria = ? AND v.id_sucursal = ? AND v.estatus <> 0" . $limiteVentas;
+        $ventas = $this->db->select(
+            'SELECT COUNT(*) AS cantidad, COUNT(v.costo) AS con_costo,
+                    COUNT(v.utilidad) AS con_utilidad, SUM(v.costo) AS costo,
+                    SUM(v.utilidad) AS utilidad, COALESCE(SUM(v.total), 0) AS total
+             FROM ventas v' . $ventasValidas,
+            $params
+        )[0];
+
+        $gastos = $this->db->select(
+            'SELECT COALESCE(SUM(monto), 0) AS total
+             FROM gastos WHERE id_ferreteria = ? AND id_sucursal = ? AND estatus = 1' . $limiteGastos,
+            $params
+        )[0];
+
+        $indicadores = [
+            'ventas_hoy' => (float)$ventas['total'],
+            'gastos_hoy' => (float)$gastos['total'],
+            'costo_ventas' => $ventas['costo'] === null ? null : (float)$ventas['costo'],
+            'utilidad' => (float)($ventas['utilidad'] ?? 0),
+            'cantidad_ventas_hoy' => (int)$ventas['cantidad'],
+            'tickets_con_costo' => (int)$ventas['con_costo'],
+            'tickets_con_utilidad' => (int)$ventas['con_utilidad'],
+        ];
+
+        if ($this->variante() === 'trigos_maices') {
+            $compras = $this->db->select(
+                'SELECT COALESCE(SUM(total), 0) AS total
+                 FROM compras WHERE id_ferreteria = ? AND id_sucursal = ? AND estatus = 1' . $limiteCompras,
+                $params
+            )[0];
+
+            // Identificadores del catálogo de Trigos y maíces.
+            $desglose = $this->db->select(
+                "SELECT CASE
+                            WHEN d.id_producto = 12 THEN 'Harina MINSA'
+                            WHEN d.id_producto = 14 THEN 'Maíz'
+                            ELSE 'Otros productos'
+                        END AS producto,
+                        SUM(d.importe) AS ventas,
+                        SUM(CASE WHEN v.utilidad IS NOT NULL THEN d.utilidad END) AS utilidad
+                 FROM ventas v
+                 JOIN detalle_ventas d ON d.id_venta = v.id" . $ventasValidas . ' GROUP BY producto',
+                $params
+            );
+
+            $indicadores['compras_periodo'] = (float)$compras['total'];
+            $indicadores['desglose_productos'] = array_column($desglose, null, 'producto');
+        }
+
+        return $indicadores;
     }
 
     private function resumenCreditos(): array {

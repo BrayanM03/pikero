@@ -1,0 +1,683 @@
+--- a/api/ventas.php
++++ b/api/ventas.php
+@@ -226,9 +226,9 @@
+         $pdf->Cell(25, 6, fpdf_utf8($it['unidad'] ?? 'pza'), 1, 0, 'C');
+         $pdf->Cell(25, 6, '$' . number_format((float)$it['precio'], 2), 1, 0, 'R');
+         $pdf->Cell(30, 6, '$' . number_format((float)$it['importe'], 2), 1, 1, 'R');
+-        if ($it['cantidad_manejo'] !== null && in_array($it['unidad_manejo'], ['kg', 'costal'], true)) {
++        if ($it['cantidad_manejo'] !== null && !empty($it['unidad_manejo'])) {
+             $cantidadManejo = rtrim(rtrim(number_format((float)$it['cantidad_manejo'], 6, '.', ','), '0'), '.');
+-            $unidadManejo = $it['unidad_manejo'] === 'costal' ? 'costal(es)' : 'kg';
++            $unidadManejo = $it['unidad_manejo'] === 'costal' ? 'costal(es)' : $it['unidad_manejo'];
+             $pdf->Cell(190, 5, fpdf_utf8("Equivalencia: {$cantidadManejo} {$unidadManejo}"), 1, 1, 'L');
+         }
+     }
+--- a/database/migracion_unidades_manejo.sql
++++ b/database/migracion_unidades_manejo.sql
+@@ -1,13 +1,15 @@
+--- Ejecutar una vez en la base de Pikero antes de instalar el código.
++-- MariaDB. Se puede ejecutar sobre la versión inicial o sin ella.
+ ALTER TABLE ferreterias
+-    ADD COLUMN unidad_manejo_preferida VARCHAR(8) NOT NULL DEFAULT 'ninguna',
+-    ADD COLUMN mostrar_manejo_ticket TINYINT(1) NOT NULL DEFAULT 0;
++    ADD COLUMN IF NOT EXISTS mostrar_manejo_inventario TINYINT(1) NOT NULL DEFAULT 0,
++    ADD COLUMN IF NOT EXISTS id_unidad_manejo_preferida INT NULL,
++    ADD COLUMN IF NOT EXISTS mostrar_manejo_ticket TINYINT(1) NOT NULL DEFAULT 0;
+ 
+ ALTER TABLE productos
+-    ADD COLUMN unidad_manejo VARCHAR(8) NULL,
+-    ADD COLUMN kg_por_unidad_base DECIMAL(12,3) NULL,
+-    ADD COLUMN kg_por_costal DECIMAL(12,3) NULL;
++    ADD COLUMN IF NOT EXISTS equivalencias_manejo JSON NULL;
+ 
+ ALTER TABLE detalle_ventas
+-    ADD COLUMN cantidad_manejo DECIMAL(26,6) NULL,
+-    ADD COLUMN unidad_manejo VARCHAR(8) NULL;
++    ADD COLUMN IF NOT EXISTS cantidad_manejo DECIMAL(26,6) NULL,
++    ADD COLUMN IF NOT EXISTS unidad_manejo VARCHAR(100) NULL;
++
++ALTER TABLE detalle_ventas
++    MODIFY COLUMN unidad_manejo VARCHAR(100) NULL;
+--- a/models/Ferreteria.php
++++ b/models/Ferreteria.php
+@@ -5,6 +5,8 @@
+ require_once __DIR__ . '/../services/StorageService.php';
+ 
+ 
++require_once __DIR__ . '/../utils/UnidadManejo.php';
++
+ class Ferreteria {
+     private Database $db;
+     private Date $fecha;
+@@ -49,6 +51,9 @@
+ 
+     public function obtener(int $id): array {
+         $rows = $this->db->select('SELECT * FROM ferreterias WHERE id = ?', [$id]);
++        if ($rows) {
++            $rows[0]['unidades_manejo'] = UnidadManejo::catalogo($this->db, $id);
++        }
+         return empty($rows)
+             ? ['estatus' => false, 'mensaje' => 'Ferretería no encontrada']
+             : ['estatus' => true, 'data' => $rows[0]];
+@@ -81,14 +86,18 @@
+             'tipo_reporte' => (int)($data['tipo_reporte'] ?? 1)
+         ]; 
+ 
+-        if (isset($data['unidad_manejo_preferida'])) {
+-            if (!in_array($data['unidad_manejo_preferida'], ['ninguna', 'kg', 'costal'], true)) {
+-                return ['estatus' => false, 'mensaje' => 'Selecciona una preferencia de manejo válida'];
++        if (isset($data['id_unidad_manejo_preferida'])) {
++            $unidad = $data['id_unidad_manejo_preferida'];
++            $unidad = $unidad === '' ? null : filter_var($unidad, FILTER_VALIDATE_INT);
++            if ($unidad !== null && ($id === null || !in_array($unidad, array_map('intval', array_column(UnidadManejo::catalogo($this->db, $id), 'id')), true))) {
++                return ['estatus' => false, 'mensaje' => 'Selecciona una unidad del catálogo del negocio'];
+             }
+-            $values['unidad_manejo_preferida'] = $data['unidad_manejo_preferida'];
++            $values['id_unidad_manejo_preferida'] = $unidad;
+         }
+-        if (isset($data['mostrar_manejo_ticket'])) {
+-            $values['mostrar_manejo_ticket'] = (int)((string)$data['mostrar_manejo_ticket'] === '1');
++        foreach (['mostrar_manejo_inventario', 'mostrar_manejo_ticket'] as $campo) {
++            if (isset($data[$campo])) {
++                $values[$campo] = (int)((string)$data[$campo] === '1');
++            }
+         }
+ 
+         if ($id === null) {
+--- a/models/Producto.php
++++ b/models/Producto.php
+@@ -121,7 +121,10 @@
+ 
+         try {
+             $fiscal = $this->prepararDatosFiscales($data);
+-            $manejo = UnidadManejo::datosProducto($data);
++            $manejo = UnidadManejo::datosProducto(
++                $data, array_key_exists('equivalencias_manejo', $data) ? UnidadManejo::catalogo($this->db, $this->id_ferreteria) : [],
++                empty($data['id_unidad']) ? null : (int)$data['id_unidad']
++            );
+         } catch (\InvalidArgumentException $e) {
+             return [
+                 'estatus' => false,
+@@ -232,7 +235,7 @@
+         }
+ 
+         $producto = $this->db->select(
+-            "SELECT id, unidad_manejo, kg_por_unidad_base, kg_por_costal
++            "SELECT id
+          FROM {$this->tabla}
+          WHERE id = ? AND id_ferreteria = ?",
+             [$id, $this->id_ferreteria]
+@@ -270,7 +273,10 @@
+ 
+         try {
+             $fiscal = $this->prepararDatosFiscales($data);
+-            $manejo = UnidadManejo::datosProducto($data, $producto[0] ?? []);
++            $manejo = UnidadManejo::datosProducto(
++                $data, array_key_exists('equivalencias_manejo', $data) ? UnidadManejo::catalogo($this->db, $this->id_ferreteria) : [],
++                empty($data['id_unidad']) ? null : (int)$data['id_unidad']
++            );
+         } catch (\InvalidArgumentException $e) {
+             return [
+                 'estatus' => false,
+--- a/models/PuntoVenta.php
++++ b/models/PuntoVenta.php
+@@ -69,6 +69,7 @@
+ 
+         $subtotal = 0.0;
+         $itemsValidados = [];
++        $unidadesManejo = null;
+ 
+         foreach ($items as $item) {
+             $id_producto = (int)($item['id'] ?? 0);
+@@ -84,8 +85,8 @@
+                     "SELECT
+                         p.id,
+                         p.nombre,
+-                        p.unidad_manejo, p.kg_por_unidad_base, p.kg_por_costal,
+-                        f.unidad_manejo_preferida, f.mostrar_manejo_ticket,
++                        p.equivalencias_manejo, p.id_unidad AS id_unidad_base,
++                        f.id_unidad_manejo_preferida, f.mostrar_manejo_ticket,
+                         p.precio_compra,
+                         p.precio_venta,
+                         p.costo_incluye_iva,
+@@ -146,6 +147,9 @@
+                     $costo_total = (float)$prod[0]['precio_compra'] * $cantidad; */
+                     
+             $producto = $prod[0];
++            if (!empty($producto['mostrar_manejo_ticket']) && $unidadesManejo === null) {
++                $unidadesManejo = array_column(UnidadManejo::catalogo($this->db, $this->id_ferreteria), null, 'id');
++            }
+ 
+             $precio = (float)$producto['precio_venta'];
+             $costoUnitario = (float)$producto['precio_compra'];
+@@ -239,7 +243,7 @@
+                     'codigo_unidad_sat' => $producto['codigo_unidad_sat'],
+                     'descripcion_producto' => $producto['nombre'],
+                     'unidad_producto' => $unidadProducto,
+-                    ...UnidadManejo::convertir($cantidad, !empty($producto['mostrar_manejo_ticket']) ? $producto : []),
++                    ...UnidadManejo::convertir($cantidad, $producto, $unidadesManejo ?? [], !empty($producto['mostrar_manejo_ticket'])),
+                     'importe_base' => $importeBase,
+                     'iva' => $ivaTrasladado,
+                     'stock_actual' => $stockActual,
+--- a/src/js/config/ferreterias.js
++++ b/src/js/config/ferreterias.js
+@@ -51,14 +51,17 @@
+       </div>
+       <div class="row align-items-end">
+         <div class="col-md-6 mb-3">
+-          <label for="fer_manejo" class="form-label">Mostrar equivalencia en inventario</label>
++          <label for="fer_manejo" class="form-label">Unidad de manejo preferida</label>
+           <select id="fer_manejo" class="form-select">
+-            <option value="ninguna">Sin equivalencia</option>
+-            <option value="kg" ${values.unidad_manejo_preferida === 'kg' ? 'selected' : ''}>Kilogramos</option>
+-            <option value="costal" ${values.unidad_manejo_preferida === 'costal' ? 'selected' : ''}>Costales</option>
++            <option value="">Usar la primera equivalencia del producto</option>
++            ${(values.unidades_manejo || []).map(u => `<option value="${Number(u.id)}" ${Number(u.id) === Number(values.id_unidad_manejo_preferida) ? 'selected' : ''}>${escapeHtml(u.nombre)}</option>`).join('')}
+           </select>
+         </div>
+         <div class="col-md-6 mb-3 form-check">
++          <input id="fer_manejo_inventario" type="checkbox" class="form-check-input" ${Number(values.mostrar_manejo_inventario) === 1 ? 'checked' : ''}>
++          <label for="fer_manejo_inventario" class="form-check-label">Mostrar equivalencia en inventario</label>
++        </div>
++        <div class="col-md-6 mb-3 form-check">
+           <input id="fer_manejo_ticket" type="checkbox" class="form-check-input" ${Number(values.mostrar_manejo_ticket) === 1 ? 'checked' : ''}>
+           <label for="fer_manejo_ticket" class="form-check-label">Mostrar equivalencia en tickets nuevos</label>
+         </div>
+@@ -83,7 +86,8 @@
+       form.append('regimen_fiscal', $('#fer_regimen').val().trim());
+       form.append('uso_cfdi', $('#fer_uso').val().trim());
+       form.append('tipo_reporte', $('#fer_tipo_reporte').val().trim());
+-      form.append('unidad_manejo_preferida', $('#fer_manejo').val());
++      form.append('id_unidad_manejo_preferida', $('#fer_manejo').val());
++      form.append('mostrar_manejo_inventario', $('#fer_manejo_inventario').prop('checked') ? '1' : '0');
+       form.append('mostrar_manejo_ticket', $('#fer_manejo_ticket').prop('checked') ? '1' : '0');
+       if ($('#fer_logo')[0].files[0]) form.append('logo', $('#fer_logo')[0].files[0]);
+       return form;
+--- a/src/js/inventario/inventario.js
++++ b/src/js/inventario/inventario.js
+@@ -1,4 +1,4 @@
+-import { camposManejo, datosManejo, textoManejo } from '../utils/unidad-manejo.js';
++import { camposManejo, datosManejo, iniciarManejo, textoManejo } from '../utils/unidad-manejo.js';
+ import { initReportTable } from '../utils/report-table.js';
+ import Toast from '../utils/toast.js';
+ 
+@@ -223,7 +223,7 @@
+               </select>
+             </div>
+           </div>
+-          ${camposManejo('inv_editar', producto)}
++          ${camposManejo('inv_editar', producto, unidadesList)}
+         </div>
+       </div>
+     </div>
+@@ -458,6 +458,7 @@
+     focusConfirm: false,
+  
+     didOpen: () => {
++      iniciarManejo('inv_editar');
+       const $id = (id) => document.getElementById(id);
+  
+       const dinero = (valor) =>
+@@ -675,7 +676,7 @@
+               </select>
+             </div>
+           </div>
+-          ${camposManejo('inv_prod')}
++          ${camposManejo('inv_prod', {}, unidadesList)}
+         </div>
+       </div>
+     </div>
+@@ -905,6 +906,7 @@
+     focusConfirm: false,
+ 
+     didOpen: () => {
++      iniciarManejo('inv_prod');
+       const $id = id => document.getElementById(id);
+ 
+       const dinero = valor =>
+--- a/src/js/productos/productos.js
++++ b/src/js/productos/productos.js
+@@ -1,4 +1,4 @@
+-import { camposManejo, datosManejo } from '../utils/unidad-manejo.js';
++import { camposManejo, datosManejo, iniciarManejo } from '../utils/unidad-manejo.js';
+ import { initCustomDataTable } from '../DataTable/datatables-init.js';
+ import Toast from '../utils/toast.js';
+ import { inicializarSelectpicker, opcionesSAT } from '../utils/catalogos-sat.js';
+@@ -104,7 +104,7 @@
+             <select id="prod_unidad" class="form-select">${generarOpciones(unidadesList, values.id_unidad)}</select>
+           </div>
+         </div>
+-        ${camposManejo('prod', values)}
++        ${camposManejo('prod', values, unidadesList)}
+ 
+         <div class="row">
+           <div class="col-md-6 mb-3">
+@@ -130,7 +130,10 @@
+         </div>` : ''}
+       </div>`,
+     showCancelButton: true,
+-    didOpen: () => inicializarSelectpicker(Swal.getPopup()),
++    didOpen: () => {
++      inicializarSelectpicker(Swal.getPopup());
++      iniciarManejo('prod');
++    },
+     confirmButtonText: id ? 'Actualizar' : 'Guardar',
+     cancelButtonText: 'Cancelar',
+     preConfirm: () => {
+--- a/src/js/utils/unidad-manejo.js
++++ b/src/js/utils/unidad-manejo.js
+@@ -1,45 +1,58 @@
+ const formatoCantidad = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 6 });
++const escapar = (valor) => String(valor ?? '').replace(/[&<>"']/g, c => ({
++  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
++}[c]));
+ 
+ export function textoManejo({ cantidad_manejo, unidad_manejo }) {
+-  if (cantidad_manejo == null || !['kg', 'costal'].includes(unidad_manejo)) return '';
++  if (cantidad_manejo == null || !unidad_manejo) return '';
+   const cantidad = Number(cantidad_manejo);
+   if (!Number.isFinite(cantidad)) return '';
+-  const unidad = unidad_manejo === 'kg' ? 'kg' : (cantidad === 1 ? 'costal' : 'costales');
+-  return `${formatoCantidad.format(cantidad)} ${unidad}`;
++  const unidad = unidad_manejo === 'costal' && cantidad !== 1 ? 'costales' : unidad_manejo;
++  return `${formatoCantidad.format(cantidad)} ${escapar(unidad)}`;
+ }
+ 
+-export function camposManejo(prefijo, producto = {}) {
+-  const opciones = [
+-    ['', 'Preferencia del negocio'],
+-    ['kg', 'Kilogramos'],
+-    ['costal', 'Costales'],
+-    ['ninguna', 'Sin equivalencia']
+-  ];
+-  return `
+-    <div class="row g-2 mt-2">
+-      <div class="col-md-4">
+-        <label for="${prefijo}_manejo" class="form-label">Unidad de manejo</label>
+-        <select id="${prefijo}_manejo" class="form-select">
+-          ${opciones.map(([valor, etiqueta]) => `<option value="${valor}" ${valor === (producto.unidad_manejo ?? '') ? 'selected' : ''}>${etiqueta}</option>`).join('')}
++export function camposManejo(prefijo, producto, unidades) {
++  const filas = JSON.parse(producto.equivalencias_manejo || '[]');
++  const fila = ({ id_unidad, factor } = {}) => `
++    <div class="row g-2 align-items-center mb-2" data-equivalencia>
++      <div class="col">
++        <select class="form-select" aria-label="Unidad de manejo" data-unidad>
++          <option value="">Selecciona una unidad</option>
++          ${unidades.map(u => `<option value="${Number(u.id)}" ${Number(u.id) === Number(id_unidad) ? 'selected' : ''}>${escapar(u.nombre)}</option>`).join('')}
+         </select>
+       </div>
+-      <div class="col-md-4">
+-        <label for="${prefijo}_kg_base" class="form-label">Kg por unidad de inventario</label>
+-        <input id="${prefijo}_kg_base" type="number" min="0.001" step="0.001" class="form-control"
+-               value="${producto.kg_por_unidad_base == null ? '' : Number(producto.kg_por_unidad_base)}" placeholder="1000 para TON">
+-      </div>
+-      <div class="col-md-4">
+-        <label for="${prefijo}_kg_costal" class="form-label">Kg por costal</label>
+-        <input id="${prefijo}_kg_costal" type="number" min="0.001" step="0.001" class="form-control"
+-               value="${producto.kg_por_costal == null ? '' : Number(producto.kg_por_costal)}" placeholder="Ej. 20">
++      <div class="col">
++        <input class="form-control" aria-label="Equivalencia de una unidad de inventario"
++               type="number" min="0.000001" step="0.000001" placeholder="Factor" value="${escapar(factor)}" data-factor>
+       </div>
++      <div class="col-auto"><button type="button" class="btn btn-outline-danger btn-sm" data-quitar>Quitar</button></div>
+     </div>`;
++  return `
++    <fieldset id="${prefijo}_manejo" class="mt-3">
++      <legend class="fs-6">Unidades de manejo</legend>
++      <p class="small text-muted mb-2">Indica a cuánto equivale una unidad de inventario. La primera equivalencia se usa por defecto.</p>
++      <div data-lista>${filas.map(fila).join('')}</div>
++      <template>${fila()}</template>
++      <button type="button" class="btn btn-outline-primary btn-sm" data-agregar>Agregar equivalencia</button>
++    </fieldset>`;
++}
++
++export function iniciarManejo(prefijo) {
++  const grupo = document.getElementById(`${prefijo}_manejo`);
++  grupo.addEventListener('click', (event) => {
++    if (event.target.matches('[data-agregar]')) {
++      grupo.querySelector('[data-lista]').append(grupo.querySelector('template').content.cloneNode(true));
++    } else if (event.target.matches('[data-quitar]')) {
++      event.target.closest('[data-equivalencia]').remove();
++    }
++  });
+ }
+ 
+ export function datosManejo(prefijo) {
+-  return {
+-    unidad_manejo: document.getElementById(`${prefijo}_manejo`).value,
+-    kg_por_unidad_base: document.getElementById(`${prefijo}_kg_base`).value,
+-    kg_por_costal: document.getElementById(`${prefijo}_kg_costal`).value
+-  };
++  const grupo = document.getElementById(`${prefijo}_manejo`);
++  const filas = Array.from(grupo.querySelectorAll('[data-lista] [data-equivalencia]'), (fila) => ({
++    id_unidad: fila.querySelector('[data-unidad]').value,
++    factor: fila.querySelector('[data-factor]').value
++  }));
++  return { equivalencias_manejo: JSON.stringify(filas) };
+ }
+--- a/static/js/config/ferreterias.js
++++ b/static/js/config/ferreterias.js
+@@ -51,14 +51,17 @@
+       </div>
+       <div class="row align-items-end">
+         <div class="col-md-6 mb-3">
+-          <label for="fer_manejo" class="form-label">Mostrar equivalencia en inventario</label>
++          <label for="fer_manejo" class="form-label">Unidad de manejo preferida</label>
+           <select id="fer_manejo" class="form-select">
+-            <option value="ninguna">Sin equivalencia</option>
+-            <option value="kg" ${values.unidad_manejo_preferida === 'kg' ? 'selected' : ''}>Kilogramos</option>
+-            <option value="costal" ${values.unidad_manejo_preferida === 'costal' ? 'selected' : ''}>Costales</option>
++            <option value="">Usar la primera equivalencia del producto</option>
++            ${(values.unidades_manejo || []).map(u => `<option value="${Number(u.id)}" ${Number(u.id) === Number(values.id_unidad_manejo_preferida) ? 'selected' : ''}>${escapeHtml(u.nombre)}</option>`).join('')}
+           </select>
+         </div>
+         <div class="col-md-6 mb-3 form-check">
++          <input id="fer_manejo_inventario" type="checkbox" class="form-check-input" ${Number(values.mostrar_manejo_inventario) === 1 ? 'checked' : ''}>
++          <label for="fer_manejo_inventario" class="form-check-label">Mostrar equivalencia en inventario</label>
++        </div>
++        <div class="col-md-6 mb-3 form-check">
+           <input id="fer_manejo_ticket" type="checkbox" class="form-check-input" ${Number(values.mostrar_manejo_ticket) === 1 ? 'checked' : ''}>
+           <label for="fer_manejo_ticket" class="form-check-label">Mostrar equivalencia en tickets nuevos</label>
+         </div>
+@@ -83,7 +86,8 @@
+       form.append('regimen_fiscal', $('#fer_regimen').val().trim());
+       form.append('uso_cfdi', $('#fer_uso').val().trim());
+       form.append('tipo_reporte', $('#fer_tipo_reporte').val().trim());
+-      form.append('unidad_manejo_preferida', $('#fer_manejo').val());
++      form.append('id_unidad_manejo_preferida', $('#fer_manejo').val());
++      form.append('mostrar_manejo_inventario', $('#fer_manejo_inventario').prop('checked') ? '1' : '0');
+       form.append('mostrar_manejo_ticket', $('#fer_manejo_ticket').prop('checked') ? '1' : '0');
+       if ($('#fer_logo')[0].files[0]) form.append('logo', $('#fer_logo')[0].files[0]);
+       return form;
+--- a/static/js/inventario/inventario.js
++++ b/static/js/inventario/inventario.js
+@@ -1,4 +1,4 @@
+-import { camposManejo, datosManejo, textoManejo } from '../utils/unidad-manejo.js';
++import { camposManejo, datosManejo, iniciarManejo, textoManejo } from '../utils/unidad-manejo.js';
+ import { initReportTable } from '../utils/report-table.js';
+ import Toast from '../utils/toast.js';
+ 
+@@ -223,7 +223,7 @@
+               </select>
+             </div>
+           </div>
+-          ${camposManejo('inv_editar', producto)}
++          ${camposManejo('inv_editar', producto, unidadesList)}
+         </div>
+       </div>
+     </div>
+@@ -458,6 +458,7 @@
+     focusConfirm: false,
+  
+     didOpen: () => {
++      iniciarManejo('inv_editar');
+       const $id = (id) => document.getElementById(id);
+  
+       const dinero = (valor) =>
+@@ -675,7 +676,7 @@
+               </select>
+             </div>
+           </div>
+-          ${camposManejo('inv_prod')}
++          ${camposManejo('inv_prod', {}, unidadesList)}
+         </div>
+       </div>
+     </div>
+@@ -905,6 +906,7 @@
+     focusConfirm: false,
+ 
+     didOpen: () => {
++      iniciarManejo('inv_prod');
+       const $id = id => document.getElementById(id);
+ 
+       const dinero = valor =>
+--- a/static/js/productos/productos.js
++++ b/static/js/productos/productos.js
+@@ -1,4 +1,4 @@
+-import { camposManejo, datosManejo } from '../utils/unidad-manejo.js';
++import { camposManejo, datosManejo, iniciarManejo } from '../utils/unidad-manejo.js';
+ import { initCustomDataTable } from '../DataTable/datatables-init.js';
+ import Toast from '../utils/toast.js';
+ import { inicializarSelectpicker, opcionesSAT } from '../utils/catalogos-sat.js';
+@@ -104,7 +104,7 @@
+             <select id="prod_unidad" class="form-select">${generarOpciones(unidadesList, values.id_unidad)}</select>
+           </div>
+         </div>
+-        ${camposManejo('prod', values)}
++        ${camposManejo('prod', values, unidadesList)}
+ 
+         <div class="row">
+           <div class="col-md-6 mb-3">
+@@ -130,7 +130,10 @@
+         </div>` : ''}
+       </div>`,
+     showCancelButton: true,
+-    didOpen: () => inicializarSelectpicker(Swal.getPopup()),
++    didOpen: () => {
++      inicializarSelectpicker(Swal.getPopup());
++      iniciarManejo('prod');
++    },
+     confirmButtonText: id ? 'Actualizar' : 'Guardar',
+     cancelButtonText: 'Cancelar',
+     preConfirm: () => {
+--- a/static/js/utils/unidad-manejo.js
++++ b/static/js/utils/unidad-manejo.js
+@@ -1,45 +1,58 @@
+ const formatoCantidad = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 6 });
++const escapar = (valor) => String(valor ?? '').replace(/[&<>"']/g, c => ({
++  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
++}[c]));
+ 
+ export function textoManejo({ cantidad_manejo, unidad_manejo }) {
+-  if (cantidad_manejo == null || !['kg', 'costal'].includes(unidad_manejo)) return '';
++  if (cantidad_manejo == null || !unidad_manejo) return '';
+   const cantidad = Number(cantidad_manejo);
+   if (!Number.isFinite(cantidad)) return '';
+-  const unidad = unidad_manejo === 'kg' ? 'kg' : (cantidad === 1 ? 'costal' : 'costales');
+-  return `${formatoCantidad.format(cantidad)} ${unidad}`;
++  const unidad = unidad_manejo === 'costal' && cantidad !== 1 ? 'costales' : unidad_manejo;
++  return `${formatoCantidad.format(cantidad)} ${escapar(unidad)}`;
+ }
+ 
+-export function camposManejo(prefijo, producto = {}) {
+-  const opciones = [
+-    ['', 'Preferencia del negocio'],
+-    ['kg', 'Kilogramos'],
+-    ['costal', 'Costales'],
+-    ['ninguna', 'Sin equivalencia']
+-  ];
+-  return `
+-    <div class="row g-2 mt-2">
+-      <div class="col-md-4">
+-        <label for="${prefijo}_manejo" class="form-label">Unidad de manejo</label>
+-        <select id="${prefijo}_manejo" class="form-select">
+-          ${opciones.map(([valor, etiqueta]) => `<option value="${valor}" ${valor === (producto.unidad_manejo ?? '') ? 'selected' : ''}>${etiqueta}</option>`).join('')}
++export function camposManejo(prefijo, producto, unidades) {
++  const filas = JSON.parse(producto.equivalencias_manejo || '[]');
++  const fila = ({ id_unidad, factor } = {}) => `
++    <div class="row g-2 align-items-center mb-2" data-equivalencia>
++      <div class="col">
++        <select class="form-select" aria-label="Unidad de manejo" data-unidad>
++          <option value="">Selecciona una unidad</option>
++          ${unidades.map(u => `<option value="${Number(u.id)}" ${Number(u.id) === Number(id_unidad) ? 'selected' : ''}>${escapar(u.nombre)}</option>`).join('')}
+         </select>
+       </div>
+-      <div class="col-md-4">
+-        <label for="${prefijo}_kg_base" class="form-label">Kg por unidad de inventario</label>
+-        <input id="${prefijo}_kg_base" type="number" min="0.001" step="0.001" class="form-control"
+-               value="${producto.kg_por_unidad_base == null ? '' : Number(producto.kg_por_unidad_base)}" placeholder="1000 para TON">
+-      </div>
+-      <div class="col-md-4">
+-        <label for="${prefijo}_kg_costal" class="form-label">Kg por costal</label>
+-        <input id="${prefijo}_kg_costal" type="number" min="0.001" step="0.001" class="form-control"
+-               value="${producto.kg_por_costal == null ? '' : Number(producto.kg_por_costal)}" placeholder="Ej. 20">
++      <div class="col">
++        <input class="form-control" aria-label="Equivalencia de una unidad de inventario"
++               type="number" min="0.000001" step="0.000001" placeholder="Factor" value="${escapar(factor)}" data-factor>
+       </div>
++      <div class="col-auto"><button type="button" class="btn btn-outline-danger btn-sm" data-quitar>Quitar</button></div>
+     </div>`;
++  return `
++    <fieldset id="${prefijo}_manejo" class="mt-3">
++      <legend class="fs-6">Unidades de manejo</legend>
++      <p class="small text-muted mb-2">Indica a cuánto equivale una unidad de inventario. La primera equivalencia se usa por defecto.</p>
++      <div data-lista>${filas.map(fila).join('')}</div>
++      <template>${fila()}</template>
++      <button type="button" class="btn btn-outline-primary btn-sm" data-agregar>Agregar equivalencia</button>
++    </fieldset>`;
++}
++
++export function iniciarManejo(prefijo) {
++  const grupo = document.getElementById(`${prefijo}_manejo`);
++  grupo.addEventListener('click', (event) => {
++    if (event.target.matches('[data-agregar]')) {
++      grupo.querySelector('[data-lista]').append(grupo.querySelector('template').content.cloneNode(true));
++    } else if (event.target.matches('[data-quitar]')) {
++      event.target.closest('[data-equivalencia]').remove();
++    }
++  });
+ }
+ 
+ export function datosManejo(prefijo) {
+-  return {
+-    unidad_manejo: document.getElementById(`${prefijo}_manejo`).value,
+-    kg_por_unidad_base: document.getElementById(`${prefijo}_kg_base`).value,
+-    kg_por_costal: document.getElementById(`${prefijo}_kg_costal`).value
+-  };
++  const grupo = document.getElementById(`${prefijo}_manejo`);
++  const filas = Array.from(grupo.querySelectorAll('[data-lista] [data-equivalencia]'), (fila) => ({
++    id_unidad: fila.querySelector('[data-unidad]').value,
++    factor: fila.querySelector('[data-factor]').value
++  }));
++  return { equivalencias_manejo: JSON.stringify(filas) };
+ }
+--- a/utils/ReportService.php
++++ b/utils/ReportService.php
+@@ -68,7 +68,7 @@
+             'default' => 'g.fecha'
+         ],
+         'inventario' => [
+-            'select' => 'p.id AS id_producto, p.codigo, p.nombre AS producto, c.nombre AS categoria, m.nombre AS marca, un.abreviatura AS unidad, p.precio_compra, p.precio_venta, COALESCE(i.existencia, 0) AS existencia, COALESCE(i.minimo, 5) AS minimo, p.fecha_registro, p.unidad_manejo, p.kg_por_unidad_base, p.kg_por_costal, f.unidad_manejo_preferida',
++            'select' => 'p.id AS id_producto, p.codigo, p.nombre AS producto, c.nombre AS categoria, m.nombre AS marca, un.abreviatura AS unidad, p.precio_compra, p.precio_venta, COALESCE(i.existencia, 0) AS existencia, COALESCE(i.minimo, 5) AS minimo, p.fecha_registro, p.equivalencias_manejo, p.id_unidad AS id_unidad_base, f.id_unidad_manejo_preferida, f.mostrar_manejo_inventario',
+             'from' => 'productos p JOIN ferreterias f ON f.id = p.id_ferreteria LEFT JOIN categorias c ON c.id = p.id_categoria LEFT JOIN marcas m ON m.id = p.id_marca LEFT JOIN unidades un ON un.id = p.id_unidad LEFT JOIN inventario i ON i.id_producto = p.id AND i.id_ferreteria = p.id_ferreteria AND i.id_sucursal = :join_sucursal',
+             'scope' => 'p.id_ferreteria = :ferreteria AND p.estatus = 1', 'date' => 'p.fecha_registro',
+             'search' => ['p.codigo', 'p.nombre', 'c.nombre', 'm.nombre'],
+@@ -135,9 +135,10 @@
+         $limit = min(500, max(1, (int)($request['length'] ?? 10)));
+         $sql = "SELECT {$config['select']} FROM {$config['from']} WHERE {$where} ORDER BY {$sort} {$direction} LIMIT {$offset}, {$limit}";
+         $rows = $this->db->select($sql, $params);
+-        if ($module === 'inventario') {
++        if ($module === 'inventario' && !empty($rows[0]['mostrar_manejo_inventario'])) {
++            $unidades = array_column(UnidadManejo::catalogo($this->db, $this->ferreteria), null, 'id');
+             foreach ($rows as &$row) {
+-                $row = array_merge($row, UnidadManejo::convertir($row['existencia'], $row));
++                $row = array_merge($row, UnidadManejo::convertir($row['existencia'], $row, $unidades, true));
+             }
+             unset($row);
+         }
+--- a/utils/UnidadManejo.php
++++ b/utils/UnidadManejo.php
+@@ -2,53 +2,69 @@
+ 
+ class UnidadManejo
+ {
+-    public static function datosProducto(array $datos, array $actual = []): array
++    public static function catalogo(Database $db, ?int $empresa): array
+     {
+-        $unidad = $datos['unidad_manejo'] ?? $actual['unidad_manejo'] ?? '';
+-        if (!in_array($unidad, ['', 'ninguna', 'kg', 'costal'], true)) {
+-            throw new InvalidArgumentException('La unidad de manejo es inválida');
++        return $db->select(
++            'SELECT id, nombre, abreviatura FROM unidades WHERE id_ferreteria = ? AND estatus = 1 ORDER BY nombre, id',
++            [$empresa]
++        );
++    }
++
++    public static function datosProducto(array $datos, array $catalogo, ?int $base): array
++    {
++        if (!array_key_exists('equivalencias_manejo', $datos)) {
++            return [];
+         }
+ 
+-        $resultado = ['unidad_manejo' => $unidad === '' ? null : $unidad];
+-        foreach (['kg_por_unidad_base', 'kg_por_costal'] as $campo) {
+-            $valor = $datos[$campo] ?? $actual[$campo] ?? '';
+-            if ($valor === '') {
+-                $resultado[$campo] = null;
+-                continue;
++        $entrada = $datos['equivalencias_manejo'];
++        $filas = is_string($entrada) ? json_decode($entrada, true) : null;
++        if (!is_array($filas) || !array_is_list($filas) || count($filas) > 30) {
++            throw new InvalidArgumentException('La lista de unidades de manejo es inválida');
++        }
++
++        $unidades = array_column($catalogo, null, 'id');
++        $equivalencias = [];
++        foreach ($filas as $fila) {
++            if (!is_array($fila)) {
++                throw new InvalidArgumentException('La equivalencia es inválida');
+             }
+-            if (!is_scalar($valor) || !preg_match('/^\d{1,9}(?:\.\d{1,3})?$/D', (string)$valor) || (float)$valor <= 0) {
+-                throw new InvalidArgumentException('Indica un peso positivo con máximo tres decimales');
++            $id = filter_var($fila['id_unidad'] ?? null, FILTER_VALIDATE_INT);
++            $factor = $fila['factor'] ?? '';
++            if (!isset($unidades[$id]) || $id === $base || isset($equivalencias[$id])
++                || !is_scalar($factor) || !preg_match('/^\d{1,9}(?:\.\d{1,6})?$/D', (string)$factor)
++                || (float)$factor <= 0) {
++                throw new InvalidArgumentException('Indica una unidad distinta de la base, sin repetirla, y un factor positivo de hasta seis decimales');
+             }
+-            $resultado[$campo] = (string)$valor;
++            $equivalencias[$id] = ['id_unidad' => $id, 'factor' => (string)$factor];
+         }
+ 
+-        if (($unidad === 'kg' || $unidad === 'costal') && $resultado['kg_por_unidad_base'] === null) {
+-            throw new InvalidArgumentException('Indica los kg por unidad de inventario');
+-        }
+-        if ($unidad === 'costal' && $resultado['kg_por_costal'] === null) {
+-            throw new InvalidArgumentException('Indica los kg por costal');
++        if ($equivalencias && !$base) {
++            throw new InvalidArgumentException('Selecciona la unidad de inventario del producto');
+         }
+ 
+-        return $resultado;
++        return ['equivalencias_manejo' => $equivalencias ? json_encode(array_values($equivalencias)) : null];
+     }
+ 
+-    public static function convertir($cantidad, array $config): array
++    public static function convertir($cantidad, array $config, array $unidades, bool $habilitado): array
+     {
+-        $preferencia = $config['unidad_manejo_preferida'] ?? 'ninguna';
+-        $unidad = $config['unidad_manejo'] ?? $preferencia;
+-        $kgBase = (float)($config['kg_por_unidad_base'] ?? 0);
+-        $kgCostal = (float)($config['kg_por_costal'] ?? 0);
+-
+-        if (!in_array($preferencia, ['kg', 'costal'], true)
+-            || !in_array($unidad, ['kg', 'costal'], true)
+-            || $kgBase <= 0 || ($unidad === 'costal' && $kgCostal <= 0)) {
+-            return ['cantidad_manejo' => null, 'unidad_manejo' => null];
++        $vacio = ['cantidad_manejo' => null, 'unidad_manejo' => null];
++        if (!$habilitado) return $vacio;
++
++        $preferida = (int)($config['id_unidad_manejo_preferida'] ?? 0);
++        $seleccion = null;
++        foreach (json_decode($config['equivalencias_manejo'] ?? '[]', true) ?: [] as $fila) {
++            $id = (int)$fila['id_unidad'];
++            if (!isset($unidades[$id]) || $id === (int)$config['id_unidad_base']) continue;
++
++            $unidad = $unidades[$id];
++            $equivalencia = [
++                'cantidad_manejo' => number_format((float)$cantidad * (float)$fila['factor'], 6, '.', ''),
++                'unidad_manejo' => $unidad['abreviatura'] ?: $unidad['nombre'],
++            ];
++            if ($id === $preferida) return $equivalencia;
++            $seleccion ??= $equivalencia;
+         }
+ 
+-        $equivalencia = (float)$cantidad * $kgBase / ($unidad === 'costal' ? $kgCostal : 1);
+-        return [
+-            'cantidad_manejo' => number_format($equivalencia, 6, '.', ''),
+-            'unidad_manejo' => $unidad,
+-        ];
++        return $seleccion ?? $vacio;
+     }
+ }

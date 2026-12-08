@@ -1,14 +1,13 @@
 import Toast from '../utils/toast.js';
+import {  formatearMoneda } from "../utils/ui.js";
 
 let caja = null;
-
-function moneda(value) { return `$${parseFloat(value || 0).toFixed(2)}`; }
 
 function cargarCaja() {
   $.get(BASE_URL + 'api/caja.php?tipo=estado', (resp) => {
     caja = resp.data;
     $('#caja-estado').text(resp.abierta ? 'Caja abierta' : 'Caja cerrada').attr('class', `badge ${resp.abierta ? 'bg-success' : 'bg-secondary'}`);
-    ['apertura', 'ventas', 'entradas', 'salidas'].forEach((key) => $('#caja-' + key).text(moneda(caja ? (key === 'apertura' ? caja.monto_apertura : key === 'ventas' ? caja.total_ventas : key === 'entradas' ? caja.total_entradas : caja.total_salidas) : 0)));
+    ['apertura', 'ventas', 'entradas', 'salidas'].forEach((key) => $('#caja-' + key).text(formatearMoneda(parseFloat(caja ? (key === 'apertura' ? caja.monto_apertura : key === 'ventas' ? caja.total_ventas : key === 'entradas' ? caja.total_entradas : caja.total_salidas) : 0))));
     $('#btn-abrir-caja').prop('disabled', resp.abierta);
     $('#btn-movimiento-caja, #btn-cerrar-caja').prop('disabled', !resp.abierta);
     cargarMovimientos();
@@ -19,7 +18,7 @@ function cargarMovimientos() {
   $.get(BASE_URL + 'api/caja.php?tipo=movimientos', (resp) => {
     const columns = [
       { data: 'fecha_registro', title: 'Fecha' }, { data: 'tipo', title: 'Tipo', render: (v) => `<span class="badge ${v === 'entrada' ? 'bg-success' : 'bg-danger'}">${v}</span>` },
-      { data: 'monto', title: 'Monto', render: (v) => moneda(v) }, { data: 'motivo', title: 'Motivo' }, { data: 'usuario', title: 'Usuario' }
+      { data: 'monto', title: 'Monto', render: (v) => formatearMoneda(parseFloat(v)) }, { data: 'motivo', title: 'Motivo' }, { data: 'usuario', title: 'Usuario' }
     ];
     if ($.fn.DataTable.isDataTable('#tabla-movimientos-caja')) $('#tabla-movimientos-caja').DataTable().clear().rows.add(resp.data || []).draw();
     else $('#tabla-movimientos-caja').DataTable({ data: resp.data || [], columns, responsive: true, language: { emptyTable: 'Sin movimientos', search: 'Buscar:', paginate: { next: 'Siguiente', previous: 'Anterior' } } });

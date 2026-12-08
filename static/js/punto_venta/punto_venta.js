@@ -1,5 +1,7 @@
+import { textoManejo } from '../utils/unidad-manejo.js';
 import Toast from '../utils/toast.js';
 import { abrirFormularioFactura } from '../utils/facturacion.js';
+import { formatearMoneda } from "../utils/ui.js";
 
 let carrito = [];
 let clientes = [];
@@ -145,9 +147,9 @@ function renderCarrito() {
             <button class="btn btn-outline-secondary" type="button" onclick="modificarCantidad(${idx}, 1)">+</button>
           </div>
         </td>
-        <td class="text-end">$${item.precio.toFixed(2)}</td>
-        <td><input type="number" min="0" step="0.01" class="form-control form-control-sm" value="${Number(item.descuento || 0).toFixed(2)}" aria-label="Descuento por producto" onchange="cambiarDescuentoProducto(${idx}, this.value)"></td>
-        <td class="text-end fw-bold text-dark">$${importe.toFixed(2)}</td>
+        <td class="text-end">${formatearMoneda(parseFloat(item.precio))}</td>
+        <td><input type="number" min="0" step="0.01" class="form-control form-control-sm" value="${formatearMoneda(parseFloat(item.descuento || 0))}" aria-label="Descuento por producto" onchange="cambiarDescuentoProducto(${idx}, this.value)"></td>
+        <td class="text-end fw-bold text-dark">${formatearMoneda(parseFloat(importe))}</td>
         <td class="text-center">
           <button class="btn btn-outline-danger btn-sm" onclick="eliminarDelCarrito(${idx})" title="Quitar">
             <i class="fa-solid fa-xmark"></i>
@@ -166,9 +168,9 @@ function actualizarTotales() {
   catch (e) { $('#pos-total').text('—'); return; }
   const articulos = carrito.reduce((sum,it) => sum+Number(it.cantidad),0);
   $('#pos-total-articulos').text(articulos.toFixed(articulos % 1 === 0 ? 0 : 2));
-  $('#pos-subtotal').text(`$${r.subtotal.toFixed(2)}`);
-  $('#pos-descuentos-resumen').text(`-$${(r.descuento_productos+r.descuento_general).toFixed(2)}`);
-  $('#pos-total').text(`$${r.total.toFixed(2)}`);
+  $('#pos-subtotal').text(formatearMoneda(parseFloat(r.subtotal)));
+  $('#pos-descuentos-resumen').text(formatearMoneda(parseFloat(-(r.descuento_productos+r.descuento_general))));
+  $('#pos-total').text(formatearMoneda(parseFloat(r.total)));
   const abono = document.getElementById('pos-abono-inicial');
   if ($('#pos-tipo-venta').val() === 'credito' && Number(abono.value)>r.total) abono.value=r.total.toFixed(2);
   calcularCambio();
@@ -187,10 +189,10 @@ function calcularCambio() {
   if (pagoCon > 0) {
     if (cambio >= 0) {
       cambioSpan.className = 'h4 mb-0 fw-bold text-success';
-      cambioSpan.innerText = `$${cambio.toFixed(2)}`;
+      cambioSpan.innerText = `${formatearMoneda(cambio)}`;
     } else {
       cambioSpan.className = 'h4 mb-0 fw-bold text-danger';
-      cambioSpan.innerText = `Faltan $${Math.abs(cambio).toFixed(2)}`;
+      cambioSpan.innerText = `Faltan ${formatearMoneda(Math.abs(cambio))}`;
     }
   } else {
     cambioSpan.className = 'h4 mb-0 fw-bold text-primary';
@@ -302,9 +304,9 @@ function actualizarRestantePagos() {
   if (restante === 0) {
     el.attr('class', 'mt-2 fw-bold text-success').text('Pagos completos');
   } else if (restante > 0) {
-    el.attr('class', 'mt-2 fw-bold text-danger').text(`Faltan $${restante.toFixed(2)}`);
+    el.attr('class', 'mt-2 fw-bold text-danger').text(`Faltan ${formatearMoneda(restante)}`);
   } else {
-    el.attr('class', 'mt-2 fw-bold text-danger').text(`Sobran $${Math.abs(restante).toFixed(2)}`);
+    el.attr('class', 'mt-2 fw-bold text-danger').text(`Sobran ${formatearMoneda(Math.abs(restante))}`);
   }
 }
 
@@ -372,7 +374,7 @@ function obtenerPagos(montoACobrar) {
     return { error: 'Captura el monto de cada forma de pago' };
   }
   if (centavos(suma) !== centavos(montoACobrar)) {
-    return { error: `La suma de los pagos ($${round2(suma).toFixed(2)}) debe ser igual a $${montoACobrar.toFixed(2)}` };
+    return { error: `La suma de los pagos (${formatearMoneda(round2(suma))}) debe ser igual a ${formatearMoneda(montoACobrar)}` };
   }
   return { pagos };
 }
@@ -482,7 +484,7 @@ function buscarProductos(termino) {
               <div class="small ${sinStock ? 'text-danger' : 'text-muted'}">SKU: ${esc(p.codigo || 'S/C')} | Stock: ${p.stock || 0} ${esc(p.unidad || 'pza')}</div>
             </div>
             <div class="text-end">
-              <span class="badge ${sinStock ? 'bg-danger' : 'bg-success'} fs-6">$${precioMostrado.toFixed(2)}</span>
+              <span class="badge ${sinStock ? 'bg-danger' : 'bg-success'} fs-6">${formatearMoneda(precioMostrado)}</span>
               ${sinStock ? '<div class="small text-danger mt-1">Sin stock</div>' : ''}
             </div>
           </div>
@@ -551,30 +553,30 @@ function procesarCobro() {
     Swal.fire({
       icon: 'warning',
       title: 'Monto insuficiente',
-      text: `El monto recibido ($${pagoCon.toFixed(2)}) es menor que el total de la venta ($${total.toFixed(2)})`
+      text: `El monto recibido (${formatearMoneda(pagoCon)}) es menor que el total de la venta (${formatearMoneda(total)})`
     });
     return;
   }
 
   const cambio = tipo_venta === 'contado' ? round2(pagoCon - total) : 0;
 
-  const lineaPago = (p) => `${esc(p.nombre)}: $${p.monto.toFixed(2)}${p.referencia ? ' (ref. ' + esc(p.referencia) + ')' : ''}`;
+  const lineaPago = (p) => `${esc(p.nombre)}: ${formatearMoneda(p.monto)}${p.referencia ? ' (ref. ' + esc(p.referencia) + ')' : ''}`;
   const desgloseConfirm = pagos.length ? pagos.map(lineaPago).join('<br>') : 'Pendiente de abono';
   const desgloseTicket = pagos.length
-    ? pagos.map((p) => `<div class="d-flex justify-content-between"><span>${esc(p.nombre)}</span><span>$${p.monto.toFixed(2)}</span></div>`).join('')
+    ? pagos.map((p) => `<div class="d-flex justify-content-between"><span>${esc(p.nombre)}</span><span>${formatearMoneda(p.monto)}</span></div>`).join('')
     : '<div>Pendiente de abono</div>';
 
   Swal.fire({
     title: 'Confirmar Cobro',
     html: `
       <div class="text-start">
-        <p><strong>Descuentos:</strong> -$${(resumen.descuento_productos+resumen.descuento_general).toFixed(2)}</p>
+        <p><strong>Descuentos:</strong> ${formatearMoneda(-(resumen.descuento_productos+resumen.descuento_general))}</p>
         <p><strong>Cliente:</strong> ${clienteNombre}</p>
         <p><strong>Tipo de venta:</strong> ${tipo_venta === 'credito' ? 'Crédito' : 'Contado'}</p>
         <p><strong>Forma de Pago:</strong><br>${desgloseConfirm}</p>
-        <h3 class="text-center text-success my-3">Total: $${total.toFixed(2)}</h3>
-        <p><strong>${tipo_venta === 'credito' ? 'Abono inicial:' : 'Paga con:'}</strong> $${pagoCon.toFixed(2)}</p>
-        ${tipo_venta === 'credito' ? `<p><strong>Saldo pendiente:</strong> $${(total - pagoCon).toFixed(2)}</p>` : `<p><strong>Cambio:</strong> $${cambio.toFixed(2)}</p>`}
+        <h3 class="text-center text-success my-3">Total: ${formatearMoneda(total)}</h3>
+        <p><strong>${tipo_venta === 'credito' ? 'Abono inicial:' : 'Paga con:'}</strong> ${formatearMoneda(pagoCon)}</p>
+        ${tipo_venta === 'credito' ? `<p><strong>Saldo pendiente:</strong> ${formatearMoneda(total - pagoCon)}</p>` : `<p><strong>Cambio:</strong> ${formatearMoneda(cambio)}</p>`}
       </div>`,
     showCancelButton: true,
     confirmButtonText: 'Confirmar Venta',
@@ -606,10 +608,11 @@ function procesarCobro() {
 
         let itemsTicket = '';
         (resp.items || carrito).forEach((it) => {
+          const manejo = textoManejo(it);
           itemsTicket += `
             <tr>
-              <td>${it.cantidad} x ${esc(it.nombre)}</td>
-              <td class="text-end">$${Number(it.importe ?? it.precio*it.cantidad).toFixed(2)}</td>
+              <td>${it.cantidad} ${esc(it.unidad || '')} x ${esc(it.nombre)}${manejo ? `<br><small>${manejo}</small>` : ''}</td>
+              <td class="text-end">${formatearMoneda(it.importe ?? it.precio*it.cantidad)}</td>
             </tr>`;
         });
 
@@ -633,10 +636,10 @@ function procesarCobro() {
               <hr class="my-1">
               <div class="d-flex justify-content-between fw-bold fs-6">
                 <span>TOTAL:</span>
-                <span>$${parseFloat(resp.total).toFixed(2)}</span>
+                <span>${formatearMoneda(parseFloat(resp.total))}</span>
               </div>
-              <div class="d-flex justify-content-between text-muted"><span>${tipo_venta === 'credito' ? 'Abono inicial:' : 'Recibido:'}</span><span>$${pagoCon.toFixed(2)}</span></div>
-              ${tipo_venta === 'credito' ? `<div class="d-flex justify-content-between fw-bold"><span>Saldo pendiente:</span><span>$${(total - pagoCon).toFixed(2)}</span></div>` : `<div class="d-flex justify-content-between text-muted"><span>Cambio:</span><span>$${cambio.toFixed(2)}</span></div>`}
+              <div class="d-flex justify-content-between text-muted"><span>${tipo_venta === 'credito' ? 'Abono inicial:' : 'Recibido:'}</span><span>${formatearMoneda(pagoCon)}</span></div>
+              ${tipo_venta === 'credito' ? `<div class="d-flex justify-content-between fw-bold"><span>Saldo pendiente:</span><span>${formatearMoneda(total - pagoCon)}</span></div>` : `<div class="d-flex justify-content-between text-muted"><span>Cambio:</span><span>${formatearMoneda(cambio)}</span></div>`}
               <div class="text-center mt-3 text-muted">¡Gracias por su compra!</div>
             </div>`,
           confirmButtonText: '<i class="fa-solid fa-print me-1"></i> Imprimir y Continuar',
