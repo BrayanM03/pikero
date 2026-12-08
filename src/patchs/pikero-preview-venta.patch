@@ -1,0 +1,274 @@
+diff --git a/src/js/punto_venta/punto_venta.js b/src/js/punto_venta/punto_venta.js
+index f936fc9..188b8da 100644
+--- a/src/js/punto_venta/punto_venta.js
++++ b/src/js/punto_venta/punto_venta.js
+@@ -560,40 +560,110 @@ function procesarCobro() {
+ 
+   const cambio = tipo_venta === 'contado' ? round2(pagoCon - total) : 0;
+ 
+-  const lineaPago = (p) => `${esc(p.nombre)}: ${formatearMoneda(p.monto)}${p.referencia ? ' (ref. ' + esc(p.referencia) + ')' : ''}`;
+-  const desgloseConfirm = pagos.length ? pagos.map(lineaPago).join('<br>') : 'Pendiente de abono';
++  const esCredito = tipo_venta === 'credito';
++  let ivaCentavos = 0;
++  const filas = carrito.map((item, i) => {
++    const linea = resumen.lineas[i];
++    const descuento = round2(linea.descuento_producto + linea.descuento_general);
++    const tasa = tasaProducto(item);
++    ivaCentavos += centavos(linea.total) - centavos(round2(linea.total / (1 + tasa)));
++    return `
++      <tr>
++        <td>
++          <strong>${esc(item.nombre)}</strong>
++          ${item.codigo ? `<small class="d-block text-muted">SKU: ${esc(item.codigo)}</small>` : ''}
++        </td>
++        <td class="text-end text-nowrap">${esc(item.cantidad)} ${esc(item.unidad || 'pza')}</td>
++        <td class="text-end text-nowrap">
++          ${formatearMoneda(item.precio)}
++          ${tasa > 0 ? `<small class="d-block text-muted">${Number(item.precio_venta_incluye_iva) === 1 ? 'IVA incluido' : 'Antes de IVA'}</small>` : ''}
++        </td>
++        <td class="text-end text-nowrap">${formatearMoneda(linea.bruto)}</td>
++        <td class="text-end text-nowrap">${descuento ? formatearMoneda(-descuento) : '—'}</td>
++        <td class="text-end text-nowrap fw-bold">${formatearMoneda(linea.total)}</td>
++      </tr>`;
++  }).join('');
++  const desgloseConfirm = pagos.length ? pagos.map(p => `
++    <li class="d-flex justify-content-between gap-3 py-1">
++      <span>${esc(p.nombre)}${p.referencia ? `<small class="d-block text-muted">Ref. ${esc(p.referencia)}</small>` : ''}</span>
++      <strong class="text-nowrap">${formatearMoneda(p.monto)}</strong>
++    </li>`).join('') : '<li class="text-muted">Sin pago inicial</li>';
+   const desgloseTicket = pagos.length
+     ? pagos.map((p) => `<div class="d-flex justify-content-between"><span>${esc(p.nombre)}</span><span>${formatearMoneda(p.monto)}</span></div>`).join('')
+     : '<div>Pendiente de abono</div>';
+ 
++  const payload = {
++    id_cliente,
++    tipo_venta,
++    abono_inicial,
++    fecha_venta,
++    items: carrito.map(it => ({ id: it.id, cantidad: it.cantidad, descuento: it.descuento || 0 })),
++    descuento_general: resumen.descuento_general,
++    pagos: pagos.map(({ id_forma_pago, monto, referencia }) => ({ id_forma_pago, monto, referencia }))
++  };
++
+   Swal.fire({
+-    title: 'Confirmar Cobro',
++    title: 'Revisar venta',
++    width: 'min(960px, calc(100vw - 1.5rem))',
+     html: `
+       <div class="text-start">
+-        <p><strong>Descuentos:</strong> ${formatearMoneda(-(resumen.descuento_productos+resumen.descuento_general))}</p>
+-        <p><strong>Cliente:</strong> ${clienteNombre}</p>
+-        <p><strong>Tipo de venta:</strong> ${tipo_venta === 'credito' ? 'Crédito' : 'Contado'}</p>
+-        <p><strong>Forma de Pago:</strong><br>${desgloseConfirm}</p>
+-        <h3 class="text-center text-success my-3">Total: ${formatearMoneda(total)}</h3>
+-        <p><strong>${tipo_venta === 'credito' ? 'Abono inicial:' : 'Paga con:'}</strong> ${formatearMoneda(pagoCon)}</p>
+-        ${tipo_venta === 'credito' ? `<p><strong>Saldo pendiente:</strong> ${formatearMoneda(total - pagoCon)}</p>` : `<p><strong>Cambio:</strong> ${formatearMoneda(cambio)}</p>`}
++        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 border-bottom pb-3 mb-3">
++          <div><small class="d-block text-muted">Cliente</small><strong>${esc(clienteNombre)}</strong></div>
++          <div><small class="d-block text-muted">Fecha de venta</small><strong>${esc(fecha_venta || 'Al registrar la venta')}</strong></div>
++          <span class="badge ${esCredito ? 'bg-warning text-dark' : 'bg-success'}">${esCredito ? 'Crédito' : 'Contado'}</span>
++        </div>
++
++        <h3 class="h6 mb-2">Productos</h3>
++        <div class="table-responsive mb-3" style="max-height: 38vh; overflow: auto" tabindex="0" role="region" aria-label="Productos de la venta">
++          <table class="table table-sm align-middle mb-0">
++            <thead class="table-light">
++              <tr>
++                <th scope="col">Producto</th>
++                <th scope="col" class="text-end">Cantidad</th>
++                <th scope="col" class="text-end text-nowrap">Precio unitario</th>
++                <th scope="col" class="text-end text-nowrap">Importe bruto</th>
++                <th scope="col" class="text-end">Descuento</th>
++                <th scope="col" class="text-end">Importe final</th>
++              </tr>
++            </thead>
++            <tbody>${filas}</tbody>
++          </table>
++        </div>
++
++        <div class="row g-3">
++          <div class="col-md-6">
++            <div class="border rounded p-3 h-100">
++              <h3 class="h6">Formas de pago</h3>
++              <ul class="list-unstyled mb-2">${desgloseConfirm}</ul>
++              <div class="d-flex justify-content-between gap-2 border-top pt-2">
++                <span>${esCredito ? 'Abono inicial' : 'Monto recibido'}</span>
++                <strong>${formatearMoneda(pagoCon)}</strong>
++              </div>
++              <div class="d-flex justify-content-between gap-2">
++                <span>${esCredito ? 'Saldo pendiente' : 'Cambio'}</span>
++                <strong>${formatearMoneda(esCredito ? round2(total - pagoCon) : cambio)}</strong>
++              </div>
++            </div>
++          </div>
++          <div class="col-md-6">
++            <div class="border rounded p-3 h-100">
++              <h3 class="h6">Importes</h3>
++              <div class="d-flex justify-content-between gap-2"><span>Subtotal antes de descuentos</span><span>${formatearMoneda(resumen.subtotal)}</span></div>
++              <div class="d-flex justify-content-between gap-2"><span>Descuentos por producto</span><span>${formatearMoneda(-resumen.descuento_productos || 0)}</span></div>
++              <div class="d-flex justify-content-between gap-2"><span>Descuento general</span><span>${formatearMoneda(-resumen.descuento_general || 0)}</span></div>
++              ${ivaCentavos > 0 ? `<div class="d-flex justify-content-between gap-2"><span>IVA incluido en el total</span><span>${formatearMoneda(ivaCentavos / 100)}</span></div>` : ''}
++              <div class="d-flex justify-content-between gap-2 border-top mt-2 pt-2 fw-bold text-success"><span>Total de la venta</span><span>${formatearMoneda(total)}</span></div>
++            </div>
++          </div>
++        </div>
+       </div>`,
+     showCancelButton: true,
+-    confirmButtonText: 'Confirmar Venta',
+-    cancelButtonText: 'Regresar'
++    confirmButtonText: 'Registrar venta',
++    cancelButtonText: 'Volver a editar',
++    focusCancel: true
+   }).then((r) => {
+     if (!r.isConfirmed) return;
+ 
+-    const payload = {
+-      id_cliente,
+-      tipo_venta,
+-      abono_inicial,
+-      fecha_venta,
+-      items: carrito.map(it => ({id:it.id, cantidad:it.cantidad, descuento:it.descuento||0})),
+-      descuento_general: resumen.descuento_general,
+-      pagos: pagos.map(({ id_forma_pago, monto, referencia }) => ({ id_forma_pago, monto, referencia }))
+-    };
+-
+     $.ajax({
+       url: BASE_URL + 'api/punto_venta.php?tipo=cobrar',
+       type: 'POST',
+diff --git a/static/js/punto_venta/punto_venta.js b/static/js/punto_venta/punto_venta.js
+index f936fc9..188b8da 100644
+--- a/static/js/punto_venta/punto_venta.js
++++ b/static/js/punto_venta/punto_venta.js
+@@ -560,40 +560,110 @@ function procesarCobro() {
+ 
+   const cambio = tipo_venta === 'contado' ? round2(pagoCon - total) : 0;
+ 
+-  const lineaPago = (p) => `${esc(p.nombre)}: ${formatearMoneda(p.monto)}${p.referencia ? ' (ref. ' + esc(p.referencia) + ')' : ''}`;
+-  const desgloseConfirm = pagos.length ? pagos.map(lineaPago).join('<br>') : 'Pendiente de abono';
++  const esCredito = tipo_venta === 'credito';
++  let ivaCentavos = 0;
++  const filas = carrito.map((item, i) => {
++    const linea = resumen.lineas[i];
++    const descuento = round2(linea.descuento_producto + linea.descuento_general);
++    const tasa = tasaProducto(item);
++    ivaCentavos += centavos(linea.total) - centavos(round2(linea.total / (1 + tasa)));
++    return `
++      <tr>
++        <td>
++          <strong>${esc(item.nombre)}</strong>
++          ${item.codigo ? `<small class="d-block text-muted">SKU: ${esc(item.codigo)}</small>` : ''}
++        </td>
++        <td class="text-end text-nowrap">${esc(item.cantidad)} ${esc(item.unidad || 'pza')}</td>
++        <td class="text-end text-nowrap">
++          ${formatearMoneda(item.precio)}
++          ${tasa > 0 ? `<small class="d-block text-muted">${Number(item.precio_venta_incluye_iva) === 1 ? 'IVA incluido' : 'Antes de IVA'}</small>` : ''}
++        </td>
++        <td class="text-end text-nowrap">${formatearMoneda(linea.bruto)}</td>
++        <td class="text-end text-nowrap">${descuento ? formatearMoneda(-descuento) : '—'}</td>
++        <td class="text-end text-nowrap fw-bold">${formatearMoneda(linea.total)}</td>
++      </tr>`;
++  }).join('');
++  const desgloseConfirm = pagos.length ? pagos.map(p => `
++    <li class="d-flex justify-content-between gap-3 py-1">
++      <span>${esc(p.nombre)}${p.referencia ? `<small class="d-block text-muted">Ref. ${esc(p.referencia)}</small>` : ''}</span>
++      <strong class="text-nowrap">${formatearMoneda(p.monto)}</strong>
++    </li>`).join('') : '<li class="text-muted">Sin pago inicial</li>';
+   const desgloseTicket = pagos.length
+     ? pagos.map((p) => `<div class="d-flex justify-content-between"><span>${esc(p.nombre)}</span><span>${formatearMoneda(p.monto)}</span></div>`).join('')
+     : '<div>Pendiente de abono</div>';
+ 
++  const payload = {
++    id_cliente,
++    tipo_venta,
++    abono_inicial,
++    fecha_venta,
++    items: carrito.map(it => ({ id: it.id, cantidad: it.cantidad, descuento: it.descuento || 0 })),
++    descuento_general: resumen.descuento_general,
++    pagos: pagos.map(({ id_forma_pago, monto, referencia }) => ({ id_forma_pago, monto, referencia }))
++  };
++
+   Swal.fire({
+-    title: 'Confirmar Cobro',
++    title: 'Revisar venta',
++    width: 'min(960px, calc(100vw - 1.5rem))',
+     html: `
+       <div class="text-start">
+-        <p><strong>Descuentos:</strong> ${formatearMoneda(-(resumen.descuento_productos+resumen.descuento_general))}</p>
+-        <p><strong>Cliente:</strong> ${clienteNombre}</p>
+-        <p><strong>Tipo de venta:</strong> ${tipo_venta === 'credito' ? 'Crédito' : 'Contado'}</p>
+-        <p><strong>Forma de Pago:</strong><br>${desgloseConfirm}</p>
+-        <h3 class="text-center text-success my-3">Total: ${formatearMoneda(total)}</h3>
+-        <p><strong>${tipo_venta === 'credito' ? 'Abono inicial:' : 'Paga con:'}</strong> ${formatearMoneda(pagoCon)}</p>
+-        ${tipo_venta === 'credito' ? `<p><strong>Saldo pendiente:</strong> ${formatearMoneda(total - pagoCon)}</p>` : `<p><strong>Cambio:</strong> ${formatearMoneda(cambio)}</p>`}
++        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 border-bottom pb-3 mb-3">
++          <div><small class="d-block text-muted">Cliente</small><strong>${esc(clienteNombre)}</strong></div>
++          <div><small class="d-block text-muted">Fecha de venta</small><strong>${esc(fecha_venta || 'Al registrar la venta')}</strong></div>
++          <span class="badge ${esCredito ? 'bg-warning text-dark' : 'bg-success'}">${esCredito ? 'Crédito' : 'Contado'}</span>
++        </div>
++
++        <h3 class="h6 mb-2">Productos</h3>
++        <div class="table-responsive mb-3" style="max-height: 38vh; overflow: auto" tabindex="0" role="region" aria-label="Productos de la venta">
++          <table class="table table-sm align-middle mb-0">
++            <thead class="table-light">
++              <tr>
++                <th scope="col">Producto</th>
++                <th scope="col" class="text-end">Cantidad</th>
++                <th scope="col" class="text-end text-nowrap">Precio unitario</th>
++                <th scope="col" class="text-end text-nowrap">Importe bruto</th>
++                <th scope="col" class="text-end">Descuento</th>
++                <th scope="col" class="text-end">Importe final</th>
++              </tr>
++            </thead>
++            <tbody>${filas}</tbody>
++          </table>
++        </div>
++
++        <div class="row g-3">
++          <div class="col-md-6">
++            <div class="border rounded p-3 h-100">
++              <h3 class="h6">Formas de pago</h3>
++              <ul class="list-unstyled mb-2">${desgloseConfirm}</ul>
++              <div class="d-flex justify-content-between gap-2 border-top pt-2">
++                <span>${esCredito ? 'Abono inicial' : 'Monto recibido'}</span>
++                <strong>${formatearMoneda(pagoCon)}</strong>
++              </div>
++              <div class="d-flex justify-content-between gap-2">
++                <span>${esCredito ? 'Saldo pendiente' : 'Cambio'}</span>
++                <strong>${formatearMoneda(esCredito ? round2(total - pagoCon) : cambio)}</strong>
++              </div>
++            </div>
++          </div>
++          <div class="col-md-6">
++            <div class="border rounded p-3 h-100">
++              <h3 class="h6">Importes</h3>
++              <div class="d-flex justify-content-between gap-2"><span>Subtotal antes de descuentos</span><span>${formatearMoneda(resumen.subtotal)}</span></div>
++              <div class="d-flex justify-content-between gap-2"><span>Descuentos por producto</span><span>${formatearMoneda(-resumen.descuento_productos || 0)}</span></div>
++              <div class="d-flex justify-content-between gap-2"><span>Descuento general</span><span>${formatearMoneda(-resumen.descuento_general || 0)}</span></div>
++              ${ivaCentavos > 0 ? `<div class="d-flex justify-content-between gap-2"><span>IVA incluido en el total</span><span>${formatearMoneda(ivaCentavos / 100)}</span></div>` : ''}
++              <div class="d-flex justify-content-between gap-2 border-top mt-2 pt-2 fw-bold text-success"><span>Total de la venta</span><span>${formatearMoneda(total)}</span></div>
++            </div>
++          </div>
++        </div>
+       </div>`,
+     showCancelButton: true,
+-    confirmButtonText: 'Confirmar Venta',
+-    cancelButtonText: 'Regresar'
++    confirmButtonText: 'Registrar venta',
++    cancelButtonText: 'Volver a editar',
++    focusCancel: true
+   }).then((r) => {
+     if (!r.isConfirmed) return;
+ 
+-    const payload = {
+-      id_cliente,
+-      tipo_venta,
+-      abono_inicial,
+-      fecha_venta,
+-      items: carrito.map(it => ({id:it.id, cantidad:it.cantidad, descuento:it.descuento||0})),
+-      descuento_general: resumen.descuento_general,
+-      pagos: pagos.map(({ id_forma_pago, monto, referencia }) => ({ id_forma_pago, monto, referencia }))
+-    };
+-
+     $.ajax({
+       url: BASE_URL + 'api/punto_venta.php?tipo=cobrar',
+       type: 'POST',

@@ -1133,7 +1133,8 @@ $(document).ready(function () {
         const manejo = textoManejo(row);
         const color = stock <= 0 ? 'bg-danger' : stock <= minimo ? 'bg-warning text-dark' : 'bg-success';
         const etiqueta = stock <= 0 ? `Agotado (0 ${unidad})` : `${stock} ${unidad}${stock <= minimo ? ' (Bajo)' : ''}`;
-        return `<span class="badge ${color}">${etiqueta}</span>${manejo ? `<small class="d-block text-muted">${manejo}</small>` : ''}`;
+        return `<span class="badge ${color}">${etiqueta}</span>
+        ${manejo ? `<small class="d-block text-muted">${manejo}</small>` : ''}`;
       }
     },
     { data: 'minimo', title: 'Mínimo', render: (d, type, row) => `${Number(d ?? 5)} ${escaparHtmlInventario(row.unidad || '')}` },
