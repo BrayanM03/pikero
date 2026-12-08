@@ -110,6 +110,7 @@ async function modalFerreteria(values = {}, id = null) {
 }
 
 window.agregarFerreteria = () => modalFerreteria();
+window.asignarPanel = () => modalAsignarPanel();
 window.editarFerreteria = (id) => $.post(`${BASE_URL}api/ferreterias.php?tipo=obtener`, { id }, (response) => {
   if (response.estatus) modalFerreteria(response.data, id);
   else Toast.fire({ icon: 'error', title: response.mensaje });
@@ -141,3 +142,96 @@ $(document).ready(() => {
   ];
   tabla = initCustomDataTable('#tabla-ferreterias', `${BASE_URL}api/ferreterias.php?tipo=datatable`, columns);
 });
+
+async function modalAsignarPanel() {
+  const api = BASE_URL + 'api/ferreterias.php?tipo=';
+  const consultar = async (accion, opciones) => {
+    const respuesta = await fetch(api + accion, opciones);
+    const datos = await respuesta.json();
+    if (!respuesta.ok || !datos.estatus) {
+      throw new Error(datos.mensaje || 'No se pudo actualizar la asignación');
+    }
+    return datos;
+  };
+
+  let opciones;
+  try {
+    opciones = await consultar('opciones_panel');
+  } catch (error) {
+    Swal.fire({ icon: 'error', title: 'No se pudo abrir la configuración', text: error.message });
+    return;
+  }
+
+  const { ferreterias, roles, paneles, asignaciones } = opciones.data;
+  const actuales = new Map(asignaciones.map(a => [`${a.id_ferreteria}:${a.id_rol}`, a.panel_clave]));
+  const resultado = await Swal.fire({
+    title: 'Asignar panel',
+    html: `
+      <div class="text-start">
+        <label class="form-label" for="asignar-negocio">Negocio</label>
+        <select class="form-select mb-3" id="asignar-negocio"></select>
+        <label class="form-label" for="asignar-rol">Rol</label>
+        <select class="form-select mb-3" id="asignar-rol"></select>
+        <label class="form-label" for="asignar-variante">Panel</label>
+        <select class="form-select" id="asignar-variante"></select>
+      </div>`,
+    showCancelButton: true,
+    confirmButtonText: 'Guardar asignación',
+    cancelButtonText: 'Cancelar',
+    showLoaderOnConfirm: true,
+    allowOutsideClick: () => !Swal.isLoading(),
+    didOpen: (popup) => {
+      const negocio = popup.querySelector('#asignar-negocio');
+      const rol = popup.querySelector('#asignar-rol');
+      const variante = popup.querySelector('#asignar-variante');
+      negocio.add(new Option('Selecciona un negocio', ''));
+      rol.add(new Option('Selecciona un rol', ''));
+      for (const item of ferreterias) negocio.add(new Option(item.nombre, item.id));
+      for (const item of roles) rol.add(new Option(item.nombre, item.id));
+
+      const actualizar = () => {
+        variante.replaceChildren();
+        variante.disabled = !negocio.value || !rol.value;
+        for (const [clave, info] of Object.entries(paneles)) {
+          if (info.id_ferreteria === null || String(info.id_ferreteria) === negocio.value) {
+            variante.add(new Option(info.nombre, clave));
+          }
+        }
+        const actual = actuales.get(`${negocio.value}:${rol.value}`);
+        variante.value = Array.from(variante.options).some(o => o.value === actual) ? actual : 'estandar';
+      };
+      negocio.addEventListener('change', actualizar);
+      rol.addEventListener('change', actualizar);
+      actualizar();
+    },
+    preConfirm: async () => {
+      const popup = Swal.getPopup();
+      const idFerreteria = popup.querySelector('#asignar-negocio').value;
+      const idRol = popup.querySelector('#asignar-rol').value;
+      const clave = popup.querySelector('#asignar-variante').value;
+      if (!idFerreteria || !idRol || !clave) {
+        Swal.showValidationMessage('Selecciona negocio, rol y panel.');
+        return false;
+      }
+
+      try {
+        return await consultar('asignar_panel', {
+          method: 'POST',
+          body: new URLSearchParams({
+            id_ferreteria: idFerreteria,
+            id_rol: idRol,
+            panel_clave: clave,
+            csrf: opciones.csrf,
+          }),
+        });
+      } catch (error) {
+        Swal.showValidationMessage(escapeHtml(error.message));
+        return false;
+      }
+    },
+  });
+
+  if (resultado.isConfirmed) {
+    Toast.fire({ icon: 'success', title: resultado.value.mensaje });
+  }
+}

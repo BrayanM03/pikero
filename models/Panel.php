@@ -3,6 +3,8 @@ require_once __DIR__ . '/../config/conexion.php';
 require_once __DIR__ . '/../config/dates.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 
+require_once __DIR__ . '/PanelAsignacion.php';
+
 class Panel {
     private const CREDITOS_POR_PAGINA = 10;
     private const CREDITOS = "
@@ -21,6 +23,7 @@ class Panel {
     private Database $db;
     private ?int $id_ferreteria;
     private ?int $id_sucursal;
+    private ?string $panelAsignado = null;
 
     public function __construct(?int $id_ferreteria = null, ?int $id_sucursal = null) {
         $this->db = new Database();
@@ -92,12 +95,12 @@ class Panel {
         ];
     }
 
+    // Personalizaciones en el panel
     public function variante(): string {
-        $asignaciones = [
-            3 => [5 => 'trigos_maices'],
-        ];
-
-        return $asignaciones[$this->id_ferreteria][(int)($_SESSION['id_rol'] ?? 0)] ?? 'estandar';
+        return $this->panelAsignado ??= (new PanelAsignacion($this->db))->variante(
+            $this->id_ferreteria,
+            (int)($_SESSION['id_rol'] ?? 0)
+        );
     }
 
     public function indicadoresHistoricos(): array {

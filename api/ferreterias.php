@@ -11,7 +11,9 @@ $permissionsByAction = [
     'obtener' => CPERMISO::VER_FERRETERIAS->value,
     'registrar' => CPERMISO::CREAR_FERRETERIAS->value,
     'actualizar' => CPERMISO::EDITAR_FERRETERIAS->value,
-    'cancelar' => CPERMISO::CANCELAR_FERRETERIAS->value
+    'cancelar' => CPERMISO::CANCELAR_FERRETERIAS->value,
+    'opciones_panel' => CPERMISO::EDITAR_FERRETERIAS->value,
+    'asignar_panel' => CPERMISO::EDITAR_FERRETERIAS->value
 ];
 
 if (!Tenant::esSuperAdmin() || !isset($permissionsByAction[$tipo])) {
@@ -23,6 +25,49 @@ $permission = (new Permiso())->verificarPermiso($_SESSION['id_rol'] ?? 0, $_SESS
 if (!$permission['estatus']) {
     http_response_code(403);
     echo json_encode(['estatus' => false, 'mensaje' => 'No tienes permiso para esta operación']);
+    exit;
+}
+
+if (in_array($tipo, ['opciones_panel', 'asignar_panel'], true)) {
+    require_once __DIR__ . '/../models/PanelAsignacion.php';
+    header('Cache-Control: no-store');
+    $paneles = new PanelAsignacion(new Database());
+
+    if ($tipo === 'opciones_panel') {
+        $_SESSION['csrf_panel_asignacion'] ??= bin2hex(random_bytes(32));
+        echo json_encode([
+            'estatus' => true,
+            'data' => $paneles->opciones(),
+            'csrf' => $_SESSION['csrf_panel_asignacion'],
+        ]);
+        exit;
+    }
+
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        http_response_code(405);
+        header('Allow: POST');
+        echo json_encode(['estatus' => false, 'mensaje' => 'Método no permitido']);
+        exit;
+    }
+
+    $token = $_POST['csrf'] ?? null;
+    if (!is_string($token) || !isset($_SESSION['csrf_panel_asignacion'])
+        || !hash_equals($_SESSION['csrf_panel_asignacion'], $token)) {
+        http_response_code(403);
+        echo json_encode(['estatus' => false, 'mensaje' => 'Vuelve a abrir el modal para guardar la asignación']);
+        exit;
+    }
+
+    $idFerreteria = filter_var($_POST['id_ferreteria'] ?? null, FILTER_VALIDATE_INT);
+    $idRol = filter_var($_POST['id_rol'] ?? null, FILTER_VALIDATE_INT);
+    $clave = $_POST['panel_clave'] ?? null;
+    $guardado = $idFerreteria > 0 && $idRol > 0 && is_string($clave)
+        && $paneles->guardar($idFerreteria, $idRol, $clave);
+    if (!$guardado) http_response_code(422);
+    echo json_encode([
+        'estatus' => $guardado,
+        'mensaje' => $guardado ? 'Panel asignado' : 'Selecciona un negocio, un rol y un panel válidos',
+    ]);
     exit;
 }
 

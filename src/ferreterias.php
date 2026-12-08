@@ -20,8 +20,11 @@ include 'vistas/general/header.php';
                             <p class="text-muted mb-0">Administración de clientes de Pikero.</p>
                         </div>
                         <div class="col-md-4 text-end">
+                            <?php if ($controller_permiso->validarAcceso(2, CPERMISO::EDITAR_FERRETERIAS->value)['estatus']): ?>
+                                <button class="btn btn-info" onclick="asignarPanel()"><i class="fa-solid fa-plus me-1"></i>Asignar panel</button>
+                            <?php endif; ?>
                             <?php if ($controller_permiso->validarAcceso(2, CPERMISO::CREAR_FERRETERIAS->value)['estatus']): ?>
-                            <button class="btn btn-success" onclick="agregarFerreteria()"><i class="fa-solid fa-plus me-1"></i>Agregar negocio</button>
+                                <button class="btn btn-success" onclick="agregarFerreteria()"><i class="fa-solid fa-plus me-1"></i>Agregar negocio</button>
                             <?php endif; ?>
                         </div>
                     </div>
