@@ -11,7 +11,7 @@ class StorageService
     {
         $this->supabaseUrl = SUPABASE_URL;
         $this->supabaseKey = SUPABASE_SERVICE_KEY;
-        $this->bucket = 'pikero_public';
+        $this->bucket = SUPABASE_BUCKET;
     }
 
     public function subirArchivo($archivo, $ruta, $contentType)

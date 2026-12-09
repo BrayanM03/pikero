@@ -201,7 +201,7 @@ window.editarGasto = editarGasto;
 window.cancelarGasto = cancelarGasto;
 
 $(document).ready(async () => {
-  console.log(SUPABASE_URL);
+ 
   const columns = [
     { data: 'id', title: '#' },
     { data: 'fecha', title: 'Fecha' },

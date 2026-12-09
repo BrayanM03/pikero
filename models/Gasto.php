@@ -112,6 +112,8 @@ class Gasto {
  
     public function registrar(array $data, ?array $file): array {
         $values = $this->validarDatos($data);
+        print_r($values);
+        die();
         if (!$values['estatus']) return $values;
         $comprobante = null;
         if ($file && ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
@@ -214,7 +216,8 @@ class Gasto {
         if (!$branch) return ['estatus' => false, 'mensaje' => 'La sucursal no pertenece a este negocio o está inactiva'];
         if (!$categoryRow) return ['estatus' => false, 'mensaje' => 'La categoría no pertenece a este negocio o está inactiva'];
 
-        return ['estatus' => true, 'id_sucursal' => $sucursal, 'id_categoria' => $categoria, 'monto' => $monto, 'fecha' => $fecha, 'folio' => $folio ?: null, 'descripcion' => $descripcion];
+        return ['estatus' => true, 
+        'id_sucursal' => $sucursal, 'id_categoria' => $categoria, 'monto' => $monto, 'fecha' => $fecha, 'folio' => $folio ?: null, 'descripcion' => $descripcion, 'formas_pago' => (int)($data['formas_pago'] ?? 1)];
     }
 
     private function subirComprobante(array $file): array {
@@ -264,6 +267,6 @@ class Gasto {
 
     private function urlComprobante(?string $path): ?string {
         if (!$path) return null;
-        return rtrim(SUPABASE_URL, '/') . '/storage/v1/object/public/pikero_public/' . implode('/', array_map('rawurlencode', explode('/', $path)));
+        return SUPABASE_STORAGE_URL . implode('/', array_map('rawurlencode', explode('/', $path)));
     }
 }

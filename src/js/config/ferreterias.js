@@ -133,7 +133,7 @@ $(document).ready(() => {
     { data: 'razon_social', title: 'Razón social', render: (value) => escapeHtml(value || 'N/D') },
     { data: 'rfc', title: 'RFC', render: (value) => escapeHtml(value || 'N/D') },
     { data: 'correo', title: 'Correo', render: (value) => escapeHtml(value || 'N/D') },
-    { data: 'logo', title: 'Logo', orderable: false, searchable: false, render: (value) => value ? `<img src="${SUPABASE_URL}/storage/v1/object/public/pikero_public/${value}" alt="Logo" style="max-width:70px;max-height:38px">` : 'N/D' },
+    { data: 'logo', title: 'Logo', orderable: false, searchable: false, render: (value) => value ? `<img src="${SUPABASE_STORAGE_URL}${value}" alt="Logo" style="max-width:70px;max-height:38px">` : 'N/D' },
     { data: 'estatus', title: 'Estatus', render: (value) => Number(value) === 1 ? '<span class="badge bg-success">Activa</span>' : '<span class="badge bg-secondary">Cancelada</span>' },
     { data: null, title: 'Acciones', orderable: false, render: (row) => [
       USER_PERMISSIONS.can_edit_ferreterias ? `<button class="btn btn-primary btn-sm" onclick="editarFerreteria(${Number(row.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : '',

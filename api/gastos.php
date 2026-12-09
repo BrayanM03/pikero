@@ -41,6 +41,8 @@ if ($tipo === 'categoria_crear') {
     exit;
 }
 if ($tipo === 'registrar') {
+    print_r($_POST);
+    die();
     echo json_encode($controller->registrar($_POST, $_FILES['comprobante'] ?? null), JSON_UNESCAPED_UNICODE);
     exit;
 }
