@@ -169,7 +169,7 @@ $(document).ready(function () {
       { name: 'folio', label: 'Folio', placeholder: 'Folio' },
       { name: 'numero_documento', label: 'Factura / remisión', placeholder: 'Número de documento' },
       { name: 'proveedor', label: 'Proveedor', type: 'select', endpoint: 'api/proveedores.php?tipo=combo', liveSearch: true },
-      { name: 'forma_pago', label: 'Forma de pago', type: 'select', endpoint: 'api/catalogos.php?tipo=combo&catalogo=formas_pago', liveSearch: true }
+      { name: 'forma_pago', label: 'Forma de pago', type: 'select', endpoint: 'api/catalogos.php?tipo=combo&catalogo=formas_pago&historico=1', liveSearch: true }
     ]
   });
 });

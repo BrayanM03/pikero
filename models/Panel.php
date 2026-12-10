@@ -58,14 +58,14 @@ class Panel {
         );
 
         $pagosTurno = empty($cajas) ? [] : $this->db->select(
-            "SELECT fp.id, fp.nombre, fp.es_efectivo, SUM(dp.monto) AS total
+            "SELECT fp.id, fp.nombre, COALESCE(dp.es_efectivo_historico, fp.es_efectivo) AS es_efectivo, SUM(dp.monto) AS total
              FROM detalle_pagos dp
              JOIN formas_pago fp ON fp.id = dp.id_forma_pago
              LEFT JOIN abonos_venta a ON a.id = dp.id_abono_venta
              JOIN ventas v ON v.id = COALESCE(dp.id_venta, a.id_venta)
              WHERE dp.id_ferreteria = ? AND dp.id_sucursal = ? AND v.estatus <> 0
                AND dp.id_caja = ?
-             GROUP BY fp.id, fp.nombre, fp.es_efectivo
+             GROUP BY fp.id, fp.nombre, COALESCE(dp.es_efectivo_historico, fp.es_efectivo)
              ORDER BY total DESC",
             [...$tenant, (int)$cajas[0]['id']]
         );

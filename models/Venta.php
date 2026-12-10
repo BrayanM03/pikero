@@ -10,6 +10,8 @@ require_once __DIR__ . '/../services/CfdiConceptEditor.php';
 
 use App\Services\CfdiConceptEditor; // Ajusta el namespace según corresponda a tu estructura
 
+require_once __DIR__ . '/FormaPago.php';
+
 class Venta extends Datatable
 {
     private const UUID_RE = '/^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$/';
@@ -36,7 +38,7 @@ class Venta extends Datatable
                        CONCAT(u.nombre, ' ', u.apellido) AS cajero
                 FROM ventas v
                 LEFT JOIN clientes c ON c.id = v.id_cliente
-                LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago
+                LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal
                 LEFT JOIN usuarios u ON u.id = v.id_usuario
                 WHERE v.id_ferreteria = :id_ferreteria AND v.id_sucursal = :id_sucursal";
 
@@ -82,7 +84,7 @@ class Venta extends Datatable
         $sql = "SELECT COUNT(*) AS total 
                 FROM ventas v
                 LEFT JOIN clientes c ON c.id = v.id_cliente
-                LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago
+                LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal
                 WHERE v.id_ferreteria = :id_ferreteria AND v.id_sucursal = :id_sucursal
                   AND (v.folio LIKE :s1 OR c.nombre LIKE :s2 OR fp.nombre LIKE :s3)";
 
@@ -109,7 +111,7 @@ class Venta extends Datatable
                     s.nombre AS sucursal_nombre
              FROM ventas v
              LEFT JOIN clientes c ON c.id = v.id_cliente
-             LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago
+             LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal
              LEFT JOIN usuarios u ON u.id = v.id_usuario
              LEFT JOIN sucursales s ON s.id = v.id_sucursal
              WHERE v.id = ? AND v.id_ferreteria = ? AND v.id_sucursal = ?",
@@ -150,10 +152,7 @@ class Venta extends Datatable
         }
         $venta[0]['total_pagado'] = round($total_pagado, 2);
         $venta[0]['saldo_pendiente'] = max(0, round((float)$venta[0]['total'] - $total_pagado, 2));
-        $formas_pago = $this->db->select(
-            "SELECT id, nombre FROM formas_pago WHERE id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito' ORDER BY nombre ASC",
-            [$this->id_ferreteria]
-        );
+        $formas_pago = (new FormaPago($this->db, $this->id_ferreteria))->opciones();
 
         return [
             'estatus' => true,
@@ -187,7 +186,7 @@ class Venta extends Datatable
                 f.tipo_reporte
          FROM ventas v
          LEFT JOIN clientes c ON c.id = v.id_cliente
-         LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago
+         LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal
          LEFT JOIN usuarios u ON u.id = v.id_usuario
          LEFT JOIN sucursales s ON s.id = v.id_sucursal
          LEFT JOIN ferreterias f ON f.id = v.id_ferreteria
@@ -231,10 +230,7 @@ class Venta extends Datatable
         $venta[0]['total_pagado'] = round($total_pagado, 2);
         $venta[0]['saldo_pendiente'] = max(0, round((float)$venta[0]['total'] - $total_pagado, 2));
 
-        $formas_pago = $this->db->select(
-            "SELECT id, nombre FROM formas_pago WHERE id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito' ORDER BY nombre ASC",
-            [$this->id_ferreteria]
-        );
+        $formas_pago = (new FormaPago($this->db, $this->id_ferreteria))->opciones();
 
         $documentos = $this->db->select(
             'SELECT id,version,tipo_cfdi,folio,fecha_cfdi,issuer_id,uuid,estado,relacion_tipo,uuid_relacionado,documento_sustituido_id,sat_status
@@ -356,11 +352,7 @@ class Venta extends Datatable
                 return ['estatus' => false, 'mensaje' => 'El abono no puede ser mayor al saldo de ' . number_format($saldo, 2)];
             }
 
-            $forma_pago = $this->db->select(
-                "SELECT id FROM formas_pago WHERE id = ? AND id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito'",
-                [$id_forma_pago, $this->id_ferreteria]
-            );
-            if (empty($forma_pago)) {
+            if (!(new FormaPago($this->db, $this->id_ferreteria))->permite([$id_forma_pago])) {
                 $this->db->rollBack();
                 return ['estatus' => false, 'mensaje' => 'La forma de pago seleccionada no está disponible'];
             }
@@ -487,7 +479,7 @@ class Venta extends Datatable
     public function facturar(int $id_venta, array $data): array
     {
         $ventaRows = $this->db->select(
-            'SELECT id, folio, total, id_forma_pago, estatus, estatus_factura, factura_date, factura_issuer_id
+            'SELECT id, folio, total, estatus, estatus_factura, factura_date, factura_issuer_id
          FROM ventas WHERE id = ? AND id_ferreteria = ? AND id_sucursal = ?',
             [$id_venta, $this->id_ferreteria, $this->id_sucursal]
         );

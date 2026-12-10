@@ -1,0 +1,538 @@
+diff --git a/api/catalogos.php b/api/catalogos.php
+index 12ba8f2..b3ea57d 100644
+--- a/api/catalogos.php
++++ b/api/catalogos.php
+@@ -78,7 +78,7 @@ if ($catalogo === 'formas_pago') {
+         exit;
+     }
+ 
+-    if (in_array($tipo, ['registrar', 'actualizar', 'cancelar'], true)) {
++    if (in_array($tipo, ['registrar', 'actualizar', 'obtener', 'cancelar'], true)) {
+         http_response_code(405);
+         echo json_encode(['estatus' => false, 'mensaje' => 'Usa Configurar formas de pago']);
+         exit;
+diff --git a/database/migracion_catalogo_formas_pago.sql b/database/migracion_catalogo_formas_pago.sql
+deleted file mode 100644
+index b9eec98..0000000
+--- a/database/migracion_catalogo_formas_pago.sql
++++ /dev/null
+@@ -1,61 +0,0 @@
+-CREATE TABLE IF NOT EXISTS catalogo_formas_pago (
+-    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+-    clave VARCHAR(32) NOT NULL UNIQUE,
+-    nombre VARCHAR(80) NOT NULL,
+-    es_efectivo TINYINT(1) NOT NULL DEFAULT 0
+-) ENGINE=InnoDB;
+-
+-INSERT INTO catalogo_formas_pago (clave, nombre, es_efectivo) VALUES
+-    ('efectivo', 'Efectivo', 1), ('transferencia', 'Transferencia', 0),
+-    ('tarjeta', 'Tarjeta', 0), ('cheque', 'Cheque', 0),
+-    ('tarjeta_debito', 'Tarjeta de débito', 0), ('tarjeta_credito', 'Tarjeta de crédito', 0)
+-ON DUPLICATE KEY UPDATE clave = VALUES(clave);
+-
+-ALTER TABLE formas_pago ADD COLUMN IF NOT EXISTS id_catalogo_forma_pago INT NULL;
+-
+-CREATE TABLE IF NOT EXISTS ferreteria_formas_pago (
+-    id_ferreteria INT NOT NULL,
+-    id_catalogo_forma_pago INT NOT NULL,
+-    id_forma_pago INT NOT NULL UNIQUE,
+-    habilitada TINYINT(1) NOT NULL DEFAULT 1,
+-    PRIMARY KEY (id_ferreteria, id_catalogo_forma_pago),
+-    FOREIGN KEY (id_ferreteria) REFERENCES ferreterias(id),
+-    FOREIGN KEY (id_catalogo_forma_pago) REFERENCES catalogo_formas_pago(id),
+-    FOREIGN KEY (id_forma_pago) REFERENCES formas_pago(id)
+-) ENGINE=InnoDB;
+-
+-START TRANSACTION;
+-
+--- Solo se vinculan nombres inequívocos. Los métodos particulares permanecen locales.
+-UPDATE formas_pago fp
+-JOIN catalogo_formas_pago c ON CONVERT(TRIM(fp.nombre) USING utf8mb4) COLLATE utf8mb4_unicode_ci
+-    = CONVERT(c.nombre USING utf8mb4) COLLATE utf8mb4_unicode_ci
+-SET fp.id_catalogo_forma_pago = c.id
+-WHERE fp.id_catalogo_forma_pago IS NULL;
+-
+--- Si la clasificación de la fila histórica difiere, se crea una referencia para
+--- cobros nuevos. Se conserva el indicador de efectivo de los movimientos anteriores.
+-INSERT INTO formas_pago (id_ferreteria, nombre, estatus, es_efectivo, id_catalogo_forma_pago)
+-SELECT DISTINCT fp.id_ferreteria, c.nombre, 1, c.es_efectivo, c.id
+-FROM formas_pago fp
+-JOIN catalogo_formas_pago c ON c.id = fp.id_catalogo_forma_pago
+-WHERE fp.estatus = 1
+-  AND NOT EXISTS (
+-      SELECT 1 FROM formas_pago operativa WHERE operativa.id_ferreteria = fp.id_ferreteria
+-        AND operativa.id_catalogo_forma_pago = c.id AND operativa.estatus = 1
+-        AND operativa.es_efectivo = c.es_efectivo
+-  )
+-  AND NOT EXISTS (
+-      SELECT 1 FROM ferreteria_formas_pago f WHERE f.id_ferreteria = fp.id_ferreteria
+-        AND f.id_catalogo_forma_pago = c.id
+-  );
+-
+-INSERT INTO ferreteria_formas_pago (id_ferreteria, id_catalogo_forma_pago, id_forma_pago, habilitada)
+-SELECT fp.id_ferreteria, c.id, MIN(fp.id), 1
+-FROM formas_pago fp
+-JOIN catalogo_formas_pago c ON c.id = fp.id_catalogo_forma_pago AND c.es_efectivo = fp.es_efectivo
+-WHERE fp.estatus = 1
+-GROUP BY fp.id_ferreteria, c.id
+-ON DUPLICATE KEY UPDATE habilitada = ferreteria_formas_pago.habilitada;
+-
+-COMMIT;
+diff --git a/database/migracion_formas_pago_global.sql b/database/migracion_formas_pago_global.sql
+new file mode 100644
+index 0000000..6dbf33f
+--- /dev/null
++++ b/database/migracion_formas_pago_global.sql
+@@ -0,0 +1,150 @@
++-- MariaDB. Ejecutar primero en una copia, con las escrituras de Pikero detenidas.
++-- Probar también la aplicación actualizada antes de ejecutar en producción.
++DELIMITER //
++CREATE OR REPLACE PROCEDURE migrar_formas_pago_global()
++migracion: BEGIN
++    DECLARE puente TINYINT DEFAULT 0;
++    DECLARE EXIT HANDLER FOR SQLEXCEPTION
++    BEGIN
++        ROLLBACK;
++        RESIGNAL;
++    END;
++
++    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
++        WHERE table_schema = DATABASE() AND table_name = 'formas_pago' AND column_name = 'id_ferreteria') THEN
++        ALTER TABLE ventas DROP COLUMN IF EXISTS id_forma_pago;
++        LEAVE migracion;
++    END IF;
++
++    IF EXISTS (
++        SELECT 1 FROM ventas v
++        WHERE v.id_forma_pago IS NOT NULL AND (
++            (v.tipo_venta = 'contado' AND NOT EXISTS
++                (SELECT 1 FROM detalle_pagos d WHERE d.id_venta = v.id))
++            OR (v.tipo_venta = 'credito' AND NOT EXISTS
++                (SELECT 1 FROM abonos_venta a WHERE a.id_venta = v.id))
++        )
++    ) THEN
++        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Hay ventas con una forma de pago solo en cabecera. Conciliar antes de migrar.';
++    END IF;
++
++    SET puente = EXISTS (SELECT 1 FROM information_schema.tables
++        WHERE table_schema = DATABASE() AND table_name = 'ferreteria_formas_pago');
++
++    CREATE TABLE IF NOT EXISTS tenant_formas_pago (
++        id_ferreteria INT NOT NULL,
++        id_forma_pago INT NOT NULL,
++        habilitada TINYINT(1) NOT NULL DEFAULT 1,
++        PRIMARY KEY (id_ferreteria, id_forma_pago),
++        FOREIGN KEY (id_ferreteria) REFERENCES ferreterias(id),
++        FOREIGN KEY (id_forma_pago) REFERENCES formas_pago(id)
++    ) ENGINE=InnoDB;
++
++    ALTER TABLE detalle_pagos ADD COLUMN IF NOT EXISTS es_efectivo_historico TINYINT(1) NULL;
++
++    DROP TEMPORARY TABLE IF EXISTS mapa_formas_pago;
++    CREATE TEMPORARY TABLE mapa_formas_pago (
++        id_anterior INT NOT NULL PRIMARY KEY,
++        id_global INT NOT NULL
++    ) ENGINE=InnoDB;
++    INSERT INTO mapa_formas_pago
++    SELECT fp.id, canon.id_global
++    FROM formas_pago fp
++    JOIN (
++        SELECT LOWER(TRIM(nombre)) AS nombre_normalizado, MIN(id) AS id_global
++        FROM formas_pago GROUP BY LOWER(TRIM(nombre))
++    ) canon ON canon.nombre_normalizado = LOWER(TRIM(fp.nombre));
++
++    START TRANSACTION;
++
++    INSERT INTO tenant_formas_pago (id_ferreteria, id_forma_pago, habilitada)
++    SELECT fp.id_ferreteria, m.id_global,
++           MAX(CASE WHEN LOWER(TRIM(fp.nombre)) IN ('crédito', 'credito') THEN 0 ELSE fp.estatus END)
++    FROM formas_pago fp
++    JOIN mapa_formas_pago m ON m.id_anterior = fp.id
++    GROUP BY fp.id_ferreteria, m.id_global
++    ON DUPLICATE KEY UPDATE habilitada = tenant_formas_pago.habilitada;
++
++    IF puente THEN
++        INSERT INTO tenant_formas_pago (id_ferreteria, id_forma_pago, habilitada)
++        SELECT a.id_ferreteria, m.id_global, MAX(a.habilitada)
++        FROM ferreteria_formas_pago a JOIN mapa_formas_pago m ON m.id_anterior = a.id_forma_pago
++        GROUP BY a.id_ferreteria, m.id_global
++        ON DUPLICATE KEY UPDATE habilitada = VALUES(habilitada);
++        DELETE FROM ferreteria_formas_pago;
++    END IF;
++
++    UPDATE detalle_pagos d
++    JOIN formas_pago fp ON fp.id = d.id_forma_pago
++    JOIN mapa_formas_pago m ON m.id_anterior = d.id_forma_pago
++    SET d.es_efectivo_historico = COALESCE(d.es_efectivo_historico, fp.es_efectivo),
++        d.id_forma_pago = m.id_global;
++    UPDATE abonos_venta a JOIN mapa_formas_pago m ON m.id_anterior = a.id_forma_pago
++        SET a.id_forma_pago = m.id_global WHERE m.id_anterior <> m.id_global;
++    UPDATE compras c JOIN mapa_formas_pago m ON m.id_anterior = c.id_forma_pago
++        SET c.id_forma_pago = m.id_global WHERE m.id_anterior <> m.id_global;
++    UPDATE gastos g JOIN mapa_formas_pago m ON m.id_anterior = g.id_forma_pago
++        SET g.id_forma_pago = m.id_global WHERE m.id_anterior <> m.id_global;
++    UPDATE ventas v JOIN mapa_formas_pago m ON m.id_anterior = v.id_forma_pago
++        SET v.id_forma_pago = m.id_global WHERE m.id_anterior <> m.id_global;
++
++    DELETE fp FROM formas_pago fp JOIN mapa_formas_pago m ON m.id_anterior = fp.id
++    WHERE m.id_anterior <> m.id_global;
++
++    UPDATE formas_pago
++    SET es_efectivo = 1 WHERE LOWER(TRIM(nombre)) = 'efectivo';
++    UPDATE formas_pago
++    SET estatus = 0 WHERE LOWER(TRIM(nombre)) IN ('crédito', 'credito');
++    UPDATE formas_pago fp
++    JOIN tenant_formas_pago t ON t.id_forma_pago = fp.id AND t.habilitada = 1
++    SET fp.estatus = 1
++    WHERE LOWER(TRIM(fp.nombre)) NOT IN ('crédito', 'credito');
++
++    COMMIT;
++
++    DROP TABLE IF EXISTS ferreteria_formas_pago;
++    DROP TABLE IF EXISTS catalogo_formas_pago;
++    ALTER TABLE formas_pago DROP FOREIGN KEY IF EXISTS fk_formas_pago_ferreteria,
++        DROP COLUMN id_ferreteria, DROP COLUMN IF EXISTS id_catalogo_forma_pago;
++    ALTER TABLE ventas DROP COLUMN id_forma_pago;
++    DROP TEMPORARY TABLE mapa_formas_pago;
++END//
++DELIMITER ;
++
++CALL migrar_formas_pago_global();
++
++-- Conserva las opciones generales de la primera entrega aun si no se habían activado.
++INSERT INTO formas_pago (nombre, estatus, es_efectivo)
++SELECT opciones.nombre, 1, 0
++FROM (
++    SELECT 'Cheque' AS nombre
++    UNION ALL SELECT 'Tarjeta de débito'
++    UNION ALL SELECT 'Tarjeta de crédito'
++) opciones
++WHERE NOT EXISTS (
++    SELECT 1 FROM formas_pago fp
++    WHERE LOWER(TRIM(fp.nombre)) = LOWER(opciones.nombre)
++);
++
++-- Las formas de venta se derivan de cobros directos o abonos de esa venta.
++-- Los abonos antiguos sin detalle aportan su forma, sin inventar un cobro en caja.
++CREATE OR REPLACE VIEW vista_ventas_formas_pago AS
++SELECT d.id_venta, d.id_ferreteria, d.id_sucursal, d.id_forma_pago
++FROM detalle_pagos d WHERE d.id_venta IS NOT NULL
++UNION
++SELECT a.id_venta, a.id_ferreteria, a.id_sucursal, d.id_forma_pago
++FROM abonos_venta a JOIN detalle_pagos d ON d.id_abono_venta = a.id
++    AND d.id_ferreteria = a.id_ferreteria AND d.id_sucursal = a.id_sucursal
++UNION
++SELECT a.id_venta, a.id_ferreteria, a.id_sucursal, a.id_forma_pago
++FROM abonos_venta a
++WHERE a.id_forma_pago IS NOT NULL
++  AND NOT EXISTS (SELECT 1 FROM detalle_pagos d WHERE d.id_abono_venta = a.id);
++
++CREATE OR REPLACE VIEW vista_ventas_resumen_pago AS
++SELECT p.id_venta, p.id_ferreteria, p.id_sucursal,
++       GROUP_CONCAT(DISTINCT fp.nombre ORDER BY fp.nombre SEPARATOR ', ') AS nombre
++FROM vista_ventas_formas_pago p JOIN formas_pago fp ON fp.id = p.id_forma_pago
++GROUP BY p.id_venta, p.id_ferreteria, p.id_sucursal;
++
++DROP PROCEDURE migrar_formas_pago_global;
+diff --git a/models/Catalogo.php b/models/Catalogo.php
+index 8311da4..dce239a 100644
+--- a/models/Catalogo.php
++++ b/models/Catalogo.php
+@@ -38,7 +38,7 @@ class Catalogo extends Datatable {
+ 
+     private function filtroTenant() {
+         return [
+-            'where' => 'id_ferreteria = :id_ferreteria' . ($this->tipo === 'formas_pago' ? ' AND ' . FormaPago::FILTRO_DISPONIBLES : ''),
++            'where' => $this->tipo === 'formas_pago' ? FormaPago::FILTRO_DISPONIBLES : 'id_ferreteria = :id_ferreteria',
+             'params' => [':id_ferreteria' => $this->id_ferreteria]
+         ];
+     }
+diff --git a/models/FormaPago.php b/models/FormaPago.php
+index f847348..562aa86 100644
+--- a/models/FormaPago.php
++++ b/models/FormaPago.php
+@@ -5,12 +5,10 @@ class FormaPago
+ {
+     public const FILTRO_DISPONIBLES = "
+         estatus = 1 AND LOWER(TRIM(nombre)) NOT IN ('crédito', 'credito')
+-        AND (id_catalogo_forma_pago IS NULL OR EXISTS (
+-            SELECT 1 FROM ferreteria_formas_pago config
+-            WHERE config.id_forma_pago = formas_pago.id
+-              AND config.id_ferreteria = formas_pago.id_ferreteria
+-              AND config.habilitada = 1
+-        ))";
++        AND EXISTS (
++            SELECT 1 FROM tenant_formas_pago t
++            WHERE t.id_forma_pago = formas_pago.id AND t.id_ferreteria = :id_ferreteria AND t.habilitada = 1
++        )";
+ 
+     public function __construct(private Database $db, private ?int $empresa)
+     {
+@@ -18,37 +16,33 @@ class FormaPago
+ 
+     public function opciones(bool $historico = false): array
+     {
+-        $filtro = $historico ? '' : ' AND ' . self::FILTRO_DISPONIBLES;
+-        $filas = $this->db->select(
+-            'SELECT id, nombre, es_efectivo FROM formas_pago WHERE id_ferreteria = ?'
+-            . $filtro . ' ORDER BY nombre, id',
+-            [$this->empresa]
+-        );
+         if ($historico) {
+-            $nombres = array_count_values(array_map(static fn($fila) => mb_strtolower($fila['nombre']), $filas));
+-            foreach ($filas as &$fila) {
+-                if ($nombres[mb_strtolower($fila['nombre'])] > 1) {
+-                    $fila['nombre'] .= ' (#' . $fila['id'] . ')';
+-                }
+-            }
+-            unset($fila);
++            return $this->db->select(
++                'SELECT fp.id, fp.nombre, fp.es_efectivo
++                 FROM formas_pago fp JOIN tenant_formas_pago t ON t.id_forma_pago = fp.id
++                 WHERE t.id_ferreteria = ? ORDER BY fp.nombre, fp.id',
++                [$this->empresa]
++            );
+         }
+-        return $filas;
++        return $this->db->select(
++            'SELECT id, nombre, es_efectivo FROM formas_pago WHERE ' . self::FILTRO_DISPONIBLES . ' ORDER BY nombre, id',
++            [':id_ferreteria' => $this->empresa]
++        );
+     }
+ 
+     public function permite(array $ids): bool
+     {
+-        $disponibles = array_map('intval', array_column($this->opciones(), 'id'));
+-        return !array_diff($ids, $disponibles);
++        return !array_diff($ids, array_column($this->opciones(), 'id'));
+     }
+ 
+     public function configuracion(): array
+     {
+         return $this->db->select(
+-            'SELECT c.id, c.nombre, COALESCE(f.habilitada, 0) AS habilitada
+-             FROM catalogo_formas_pago c
+-             LEFT JOIN ferreteria_formas_pago f ON f.id_catalogo_forma_pago = c.id AND f.id_ferreteria = ?
+-             ORDER BY c.nombre',
++            "SELECT fp.id, fp.nombre, COALESCE(t.habilitada, 0) AS habilitada
++             FROM formas_pago fp LEFT JOIN tenant_formas_pago t
++                 ON t.id_forma_pago = fp.id AND t.id_ferreteria = ?
++             WHERE fp.estatus = 1 AND LOWER(TRIM(fp.nombre)) NOT IN ('crédito', 'credito')
++             ORDER BY fp.nombre, fp.id",
+             [$this->empresa]
+         );
+     }
+@@ -57,46 +51,24 @@ class FormaPago
+     {
+         $this->db->beginTransaction();
+         try {
+-            $empresa = $this->db->select('SELECT id FROM ferreterias WHERE id = ? AND estatus = 1 FOR UPDATE', [$this->empresa]);
+-            $catalogo = $this->db->select('SELECT id, nombre, es_efectivo FROM catalogo_formas_pago');
+-            if (!$empresa || array_diff($seleccion, array_column($catalogo, 'id'))) {
++            $empresa = $this->db->select(
++                'SELECT id FROM ferreterias WHERE id = ? AND estatus = 1 FOR UPDATE', [$this->empresa]
++            );
++            $metodos = $this->configuracion();
++            if (!$empresa || array_diff($seleccion, array_column($metodos, 'id'))) {
+                 $this->db->rollBack();
+                 return false;
+             }
+ 
+-            $asignaciones = array_column($this->db->select(
+-                'SELECT id_catalogo_forma_pago, id_forma_pago, habilitada FROM ferreteria_formas_pago WHERE id_ferreteria = ?',
+-                [$this->empresa]
+-            ), null, 'id_catalogo_forma_pago');
+-
+-            foreach ($catalogo as $forma) {
+-                $id = (int)$forma['id'];
++            foreach ($metodos as $metodo) {
++                $id = (int)$metodo['id'];
+                 $habilitada = in_array($id, $seleccion, true);
+-                $actual = $asignaciones[$id] ?? null;
+-                if ($actual) {
+-                    if ((bool)$actual['habilitada'] !== $habilitada) {
+-                        $this->db->update('ferreteria_formas_pago', ['habilitada' => (int)$habilitada],
+-                            'id_ferreteria = ? AND id_catalogo_forma_pago = ?', [$this->empresa, $id]);
+-                    }
+-                    continue;
+-                }
+-                if (!$habilitada) continue;
++                if ($habilitada === (bool)$metodo['habilitada']) continue;
+ 
+-                $idLocal = $this->db->select(
+-                    'SELECT id FROM formas_pago WHERE id_ferreteria = ? AND id_catalogo_forma_pago = ?
+-                     AND estatus = 1 AND es_efectivo = ? ORDER BY id LIMIT 1',
+-                    [$this->empresa, $id, $forma['es_efectivo']]
+-                )[0]['id'] ?? $this->db->insert('formas_pago', [
+-                    'id_ferreteria' => $this->empresa, 'nombre' => $forma['nombre'],
+-                    'estatus' => 1, 'es_efectivo' => $forma['es_efectivo'], 'id_catalogo_forma_pago' => $id,
+-                ]);
+-                if (!$idLocal) {
+-                    throw new RuntimeException('No se pudo crear la referencia de pago');
+-                }
+                 $this->db->query(
+-                    'INSERT INTO ferreteria_formas_pago (id_ferreteria, id_catalogo_forma_pago, id_forma_pago, habilitada)
+-                     VALUES (?, ?, ?, 1)',
+-                    [$this->empresa, $id, $idLocal]
++                    'INSERT INTO tenant_formas_pago (id_ferreteria, id_forma_pago, habilitada)
++                     VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE habilitada = VALUES(habilitada)',
++                    [$this->empresa, $id, (int)$habilitada]
+                 );
+             }
+             $this->db->commit();
+diff --git a/models/Gasto.php b/models/Gasto.php
+index c3c2ac7..e99b492 100644
+--- a/models/Gasto.php
++++ b/models/Gasto.php
+@@ -148,7 +148,7 @@ class Gasto {
+ 
+     public function obtener(int $id): array {
+         $rows = $this->db->select(
+-            'SELECT g.*, fp.nombre AS forma_pago_nombre, cat.nombre AS categoria, s.nombre AS sucursal FROM gastos g LEFT JOIN formas_pago fp ON fp.id = g.id_forma_pago AND fp.id_ferreteria = g.id_ferreteria INNER JOIN categorias_gastos cat ON cat.id = g.id_categoria INNER JOIN sucursales s ON s.id = g.id_sucursal WHERE g.id = ? AND g.id_ferreteria = ?',
++            'SELECT g.*, fp.nombre AS forma_pago_nombre, cat.nombre AS categoria, s.nombre AS sucursal FROM gastos g LEFT JOIN formas_pago fp ON fp.id = g.id_forma_pago INNER JOIN categorias_gastos cat ON cat.id = g.id_categoria INNER JOIN sucursales s ON s.id = g.id_sucursal WHERE g.id = ? AND g.id_ferreteria = ?',
+             [$id, $this->ferreteria]
+         );
+         if (!$rows) return ['estatus' => false, 'mensaje' => 'Gasto no encontrado'];
+diff --git a/models/Panel.php b/models/Panel.php
+index 39d13be..1c3aac3 100644
+--- a/models/Panel.php
++++ b/models/Panel.php
+@@ -58,14 +58,14 @@ class Panel {
+         );
+ 
+         $pagosTurno = empty($cajas) ? [] : $this->db->select(
+-            "SELECT fp.id, fp.nombre, fp.es_efectivo, SUM(dp.monto) AS total
++            "SELECT fp.id, fp.nombre, COALESCE(dp.es_efectivo_historico, fp.es_efectivo) AS es_efectivo, SUM(dp.monto) AS total
+              FROM detalle_pagos dp
+              JOIN formas_pago fp ON fp.id = dp.id_forma_pago
+              LEFT JOIN abonos_venta a ON a.id = dp.id_abono_venta
+              JOIN ventas v ON v.id = COALESCE(dp.id_venta, a.id_venta)
+              WHERE dp.id_ferreteria = ? AND dp.id_sucursal = ? AND v.estatus <> 0
+                AND dp.id_caja = ?
+-             GROUP BY fp.id, fp.nombre, fp.es_efectivo
++             GROUP BY fp.id, fp.nombre, COALESCE(dp.es_efectivo_historico, fp.es_efectivo)
+              ORDER BY total DESC",
+             [...$tenant, (int)$cajas[0]['id']]
+         );
+diff --git a/models/PuntoVenta.php b/models/PuntoVenta.php
+index 6ee470a..c4af5b2 100644
+--- a/models/PuntoVenta.php
++++ b/models/PuntoVenta.php
+@@ -353,33 +353,6 @@ class PuntoVenta
+ 
+         $folio = 'TK-' . strtoupper(substr(uniqid(), -6)) . '-' . date('dmy');
+ 
+-       /*  $subtotal = round($subtotal, 2);
+-        $total = $subtotal;
+-        if ($tipo_venta === 'contado' && !$id_forma_pago) {
+-            return ['estatus' => false, 'mensaje' => 'Selecciona una forma de pago'];
+-        }
+-        if ($abono_inicial > $total) {
+-            return ['estatus' => false, 'mensaje' => 'El abono inicial no puede superar el total de la venta'];
+-        }
+-        if ($tipo_venta === 'contado') {
+-            $abono_inicial = $total;
+-        }
+-        if ($tipo_venta === 'credito' && $abono_inicial > 0 && !$id_forma_pago) {
+-            return ['estatus' => false, 'mensaje' => 'Selecciona la forma de pago del abono inicial'];
+-        }
+-        if ($tipo_venta === 'credito' && $abono_inicial === 0.0) {
+-            $id_forma_pago = null;
+-        }
+-        if ($id_forma_pago) {
+-            $formaPagoValida = $this->db->select(
+-                "SELECT id FROM formas_pago WHERE id = ? AND id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito'",
+-                [$id_forma_pago, $this->id_ferreteria]
+-            );
+-            if (empty($formaPagoValida)) {
+-                return ['estatus' => false, 'mensaje' => 'La forma de pago seleccionada no está disponible'];
+-            }
+-        }
+-        $folio = 'TK-' . strtoupper(substr(uniqid(), -6)) . '-' . date('dmy'); */
+ 
+         try {
+             $this->db->beginTransaction();
+diff --git a/models/Venta.php b/models/Venta.php
+index 162db39..1042937 100644
+--- a/models/Venta.php
++++ b/models/Venta.php
+@@ -38,7 +38,7 @@ class Venta extends Datatable
+                        CONCAT(u.nombre, ' ', u.apellido) AS cajero
+                 FROM ventas v
+                 LEFT JOIN clientes c ON c.id = v.id_cliente
+-                LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago
++                LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal
+                 LEFT JOIN usuarios u ON u.id = v.id_usuario
+                 WHERE v.id_ferreteria = :id_ferreteria AND v.id_sucursal = :id_sucursal";
+ 
+@@ -84,7 +84,7 @@ class Venta extends Datatable
+         $sql = "SELECT COUNT(*) AS total 
+                 FROM ventas v
+                 LEFT JOIN clientes c ON c.id = v.id_cliente
+-                LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago
++                LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal
+                 WHERE v.id_ferreteria = :id_ferreteria AND v.id_sucursal = :id_sucursal
+                   AND (v.folio LIKE :s1 OR c.nombre LIKE :s2 OR fp.nombre LIKE :s3)";
+ 
+@@ -111,7 +111,7 @@ class Venta extends Datatable
+                     s.nombre AS sucursal_nombre
+              FROM ventas v
+              LEFT JOIN clientes c ON c.id = v.id_cliente
+-             LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago
++             LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal
+              LEFT JOIN usuarios u ON u.id = v.id_usuario
+              LEFT JOIN sucursales s ON s.id = v.id_sucursal
+              WHERE v.id = ? AND v.id_ferreteria = ? AND v.id_sucursal = ?",
+@@ -186,7 +186,7 @@ class Venta extends Datatable
+                 f.tipo_reporte
+          FROM ventas v
+          LEFT JOIN clientes c ON c.id = v.id_cliente
+-         LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago
++         LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal
+          LEFT JOIN usuarios u ON u.id = v.id_usuario
+          LEFT JOIN sucursales s ON s.id = v.id_sucursal
+          LEFT JOIN ferreterias f ON f.id = v.id_ferreteria
+@@ -479,7 +479,7 @@ class Venta extends Datatable
+     public function facturar(int $id_venta, array $data): array
+     {
+         $ventaRows = $this->db->select(
+-            'SELECT id, folio, total, id_forma_pago, estatus, estatus_factura, factura_date, factura_issuer_id
++            'SELECT id, folio, total, estatus, estatus_factura, factura_date, factura_issuer_id
+          FROM ventas WHERE id = ? AND id_ferreteria = ? AND id_sucursal = ?',
+             [$id_venta, $this->id_ferreteria, $this->id_sucursal]
+         );
+diff --git a/utils/ReportService.php b/utils/ReportService.php
+index c3ec4ee..14c7a1f 100644
+--- a/utils/ReportService.php
++++ b/utils/ReportService.php
+@@ -26,12 +26,12 @@ class ReportService {
+         ],
+         'ventas' => [
+             'select' => "v.id, v.folio, v.fecha_registro, COALESCE(c.nombre, 'Público en general') AS cliente, v.factura_metodo_pago, fp.nombre AS forma_pago, v.tipo_venta, v.total, CASE WHEN v.tipo_venta = 'credito' THEN GREATEST(v.total - COALESCE((SELECT SUM(a.monto) FROM abonos_venta a WHERE a.id_venta = v.id), 0), 0) ELSE 0 END AS saldo_pendiente, v.estatus_factura, v.estatus, CONCAT(u.nombre, ' ', u.apellido) AS cajero",
+-            'from' => 'ventas v LEFT JOIN clientes c ON c.id = v.id_cliente LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago LEFT JOIN usuarios u ON u.id = v.id_usuario',
++            'from' => 'ventas v LEFT JOIN clientes c ON c.id = v.id_cliente LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal LEFT JOIN usuarios u ON u.id = v.id_usuario',
+             'scope' => 'v.id_ferreteria = :ferreteria AND v.id_sucursal = :sucursal', 'date' => 'v.fecha_registro',
+             'search' => ['v.folio', 'c.nombre', 'fp.nombre', 'u.nombre', 'u.apellido'],
+             'filters' => [
+                 'folio' => ['v.folio LIKE', 'like'], 'cliente' => ['c.nombre LIKE', 'like'],
+-                'forma_pago' => ['v.id_forma_pago =', 'equal'], 'tipo_venta' => ['v.tipo_venta =', 'equal'],
++                'forma_pago' => ['', 'forma_venta'], 'tipo_venta' => ['v.tipo_venta =', 'equal'],
+                 'estatus_factura' => ['v.estatus_factura =', 'equal'], 'estatus' => ['v.estatus =', 'equal']
+             ],
+             'columns' => ['id' => 'ID', 'folio' => 'Folio', 'fecha_registro' => 'Fecha', 'cliente' => 'Cliente', 'forma_pago' => 'Forma de pago', 'tipo_venta' => 'Tipo de venta', 'total' => 'Total', 'saldo_pendiente' => 'Saldo pendiente', 'estatus_factura' => 'Factura', 'estatus' => 'Estatus', 'cajero' => 'Atendió'],
+@@ -179,6 +179,15 @@ class ReportService {
+                 continue;
+             }
+             $placeholder = ':filter_' . $key;
++            if ($kind === 'forma_venta') {
++                $parts[] = "EXISTS (
++                    SELECT 1 FROM vista_ventas_formas_pago vp
++                    WHERE vp.id_venta = v.id AND vp.id_ferreteria = v.id_ferreteria
++                      AND vp.id_sucursal = v.id_sucursal AND vp.id_forma_pago = {$placeholder}
++                )";
++                $params[$placeholder] = $value;
++                continue;
++            }
+             $parts[] = $sql . ' ' . $placeholder;
+             $params[$placeholder] = $kind === 'like' ? '%' . $value . '%' : $value;
+         }

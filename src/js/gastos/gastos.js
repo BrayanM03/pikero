@@ -72,21 +72,15 @@ async function abrirFormulario(gasto = null) {
     if (categorias.length === 0) return;
   }
 
-   let formasPago;
-   $.get(BASE_URL + 'api/punto_venta.php?tipo=catalogos', function (resp) {
-    if (!resp.estatus) return;
-    formasPago = resp.data.formas_pago || [];
-
-    const selectFp = document.getElementById('gasto-forma-pago');
-    selectFp.innerHTML = '';
-    formasPago.forEach((f) => {
-      selectFp.innerHTML += `<option value="${f.id}">${f.nombre}</option>`;
-    });
-    if (formasPago.length) {
-      $('#gasto-forma-pago').val(String(formasPago[0].id));
-    }
-    $('#gasto-forma-pago').selectpicker('refresh');
-  }, 'json');
+  let formasPago;
+  try {
+    const respuesta = await $.getJSON(BASE_URL + 'api/catalogos.php?tipo=combo&catalogo=formas_pago');
+    if (!respuesta.estatus) throw new Error(respuesta.mensaje);
+    formasPago = respuesta.data;
+  } catch (error) {
+    Toast.fire({ icon: 'error', title: 'No se pudieron cargar las formas de pago' });
+    return;
+  }
 
   const editing = Boolean(gasto);
   const today = new Date();
@@ -101,11 +95,11 @@ async function abrirFormulario(gasto = null) {
       <div class="row">
         <div class="col-md-3 mb-3"><label class="form-label" for="gasto-sucursal">Sucursal *</label><select id="gasto-sucursal" class="selectpicker w-100" data-live-search="true" required></select></div>
         <div class="col-md-3 mb-3"><label class="form-label" for="gasto-categoria">Categoría *</label><select id="gasto-categoria" class="selectpicker w-100" data-live-search="true" required></select></div>
-        <div class="col-md-3 mb-3"><label class="form-label" for="gasto-categoria">Forma de pago *</label>
+        <div class="col-md-3 mb-3"><label class="form-label" for="gasto-forma-pago">Forma de pago</label>
         <select id="gasto-forma-pago" class="selectpicker w-100" data-live-search="true" required></select></div>
       </div>
       <div class="row">
-        <div class="col-md-4 mb-3"><label class="form-label" for="gasto-monto">Monto *</label><input id="gasto-monto" class="form-control" type="number" min="0.01" step="0.01" required value="${editing ? formatearMoneda(gasto.monto) : ''}"></div>
+        <div class="col-md-4 mb-3"><label class="form-label" for="gasto-monto">Monto *</label><input id="gasto-monto" class="form-control" type="number" min="0.01" step="0.01" required value="${editing ? Number(gasto.monto).toFixed(2) : ''}"></div>
         <div class="col-md-4 mb-3"><label class="form-label" for="gasto-fecha">Fecha *</label><input id="gasto-fecha" class="form-control" type="date" required value="${escapeHtml(editing ? gasto.fecha : localToday)}"></div>
         <div class="col-md-4 mb-3"><label class="form-label" for="gasto-folio">No. folio / factura</label><input id="gasto-folio" class="form-control" maxlength="100" value="${escapeHtml(gasto?.folio || '')}"></div>
       </div>
@@ -123,6 +117,15 @@ async function abrirFormulario(gasto = null) {
       $(category).selectpicker({ liveSearch: true, noneSelectedText: 'Selecciona una categoría' });
       cargarOpciones(branch, sucursales, 'id', 'nombre', gasto?.id_sucursal || ''); 
       cargarOpciones(category, categorias, 'id', 'nombre', gasto?.id_categoria || '');
+      const forma = document.getElementById('gasto-forma-pago');
+      const idAnterior = gasto?.id_forma_pago;
+      forma.add(new Option(editing && !idAnterior ? 'Sin forma de pago registrada' : 'Selecciona una forma de pago', ''));
+      for (const item of formasPago) forma.add(new Option(item.nombre, item.id));
+      if (idAnterior && !formasPago.some(item => String(item.id) === String(idAnterior))) {
+        forma.add(new Option((gasto.forma_pago_nombre || 'Forma histórica') + ' (histórica)', idAnterior));
+      }
+      forma.value = String(idAnterior || '');
+      $(forma).selectpicker({ liveSearch: true });
     },
     preConfirm: () => {
       const file = document.getElementById('gasto-comprobante').files[0];
@@ -140,7 +143,10 @@ async function abrirFormulario(gasto = null) {
         descripcion: document.getElementById('gasto-descripcion').value.trim(),
         comprobante: file || null
       };
-      console.log(payload);
+      if (!editing && !payload.formas_pago) {
+        Swal.showValidationMessage('Selecciona una forma de pago');
+        return false;
+      }
       if (!payload.id_sucursal || !payload.id_categoria || !payload.fecha || !payload.descripcion || Number(payload.monto) <= 0) {
         Swal.showValidationMessage('Completa sucursal, categoría, monto, fecha y descripción');
         return false;

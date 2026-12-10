@@ -4,6 +4,8 @@ require_once __DIR__ . '/../config/dates.php';
 require_once __DIR__ . '/../models/Datatable.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 
+require_once __DIR__ . '/FormaPago.php';
+
 class Catalogo extends Datatable {
     private $tablas = [
         'categorias' => ['tabla' => 'categorias', 'columnas' => ['id', 'nombre', 'descripcion'], 'campos' => ['nombre', 'descripcion']],
@@ -36,7 +38,7 @@ class Catalogo extends Datatable {
 
     private function filtroTenant() {
         return [
-            'where' => 'id_ferreteria = :id_ferreteria',
+            'where' => $this->tipo === 'formas_pago' ? FormaPago::FILTRO_DISPONIBLES : 'id_ferreteria = :id_ferreteria',
             'params' => [':id_ferreteria' => $this->id_ferreteria]
         ];
     }
@@ -102,6 +104,9 @@ class Catalogo extends Datatable {
     }
 
     public function combo() {
+        if ($this->tipo === 'formas_pago') {
+            return ['estatus' => true, 'data' => (new FormaPago($this->db, $this->id_ferreteria))->opciones()];
+        }
         $cfg = $this->config();
         $data = $this->db->select(
             'SELECT * FROM ' . $cfg['tabla'] . ' WHERE estatus = 1 AND id_ferreteria = ? ORDER BY nombre ASC',

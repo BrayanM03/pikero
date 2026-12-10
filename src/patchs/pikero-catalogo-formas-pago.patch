@@ -1,0 +1,875 @@
+diff --git a/api/catalogos.php b/api/catalogos.php
+index 69d1c42..12ba8f2 100644
+--- a/api/catalogos.php
++++ b/api/catalogos.php
+@@ -11,8 +11,81 @@ if (!in_array($catalogo, $permitidos, true)) {
+     $catalogo = 'categorias';
+ }
+ 
+-$controller = new CatalogoController($catalogo);
+ $tipo = $_GET['tipo'] ?? ($_POST['tipo'] ?? '');
++if ($catalogo === 'formas_pago') {
++    header('Content-Type: application/json; charset=utf-8');
++    $empresa = (int)Tenant::idFerreteria();
++    if (empty($_SESSION['id']) || !$empresa) {
++        http_response_code(401);
++        echo json_encode(['estatus' => false, 'mensaje' => 'Inicia sesión y selecciona un negocio']);
++        exit;
++    }
++
++    $formaPago = new FormaPago(new Database(), $empresa);
++    if ($tipo === 'combo' && ($_GET['historico'] ?? '') === '1') {
++        echo json_encode(['estatus' => true, 'data' => $formaPago->opciones(true)]);
++        exit;
++    }
++
++    if (in_array($tipo, ['configurar', 'guardar_configuracion'], true)) {
++        require_once __DIR__ . '/../models/Permiso.php';
++        require_once __DIR__ . '/../config/permisos-enum.php';
++        $permiso = (new Permiso())->verificarPermiso($_SESSION['id_rol'] ?? 0, $_SESSION['id'], CPERMISO::EDITAR_CATALOGOS->value);
++        if (empty($permiso['estatus'])) {
++            http_response_code(403);
++            echo json_encode(['estatus' => false, 'mensaje' => 'No tienes permiso para configurar formas de pago']);
++            exit;
++        }
++
++        header('Cache-Control: no-store');
++        if ($tipo === 'configurar') {
++            $_SESSION['csrf_formas_pago'][$empresa] ??= bin2hex(random_bytes(32));
++            echo json_encode(['estatus' => true, 'data' => $formaPago->configuracion(), 'csrf' => $_SESSION['csrf_formas_pago'][$empresa]]);
++            exit;
++        }
++
++        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
++            http_response_code(405);
++            header('Allow: POST');
++            echo json_encode(['estatus' => false, 'mensaje' => 'Método no permitido']);
++            exit;
++        }
++        $csrf = $_POST['csrf'] ?? null;
++        if (!is_string($csrf) || !isset($_SESSION['csrf_formas_pago'][$empresa]) || !hash_equals($_SESSION['csrf_formas_pago'][$empresa], $csrf)) {
++            http_response_code(403);
++            echo json_encode(['estatus' => false, 'mensaje' => 'Vuelve a abrir el modal de configuración']);
++            exit;
++        }
++
++        $entrada = $_POST['seleccion'] ?? null;
++        $seleccion = is_string($entrada) ? json_decode($entrada, true) : null;
++        if (!is_array($seleccion) || !array_is_list($seleccion) || count($seleccion) > 100
++            || count(array_filter($seleccion, static fn($id) => is_int($id) && $id > 0)) !== count($seleccion)) {
++            http_response_code(422);
++            echo json_encode(['estatus' => false, 'mensaje' => 'La selección de formas de pago no es válida']);
++            exit;
++        }
++
++        try {
++            $guardado = $formaPago->guardar($seleccion);
++            if (!$guardado) http_response_code(422);
++            echo json_encode(['estatus' => $guardado, 'mensaje' => $guardado ? 'Formas de pago guardadas' : 'La selección ya no está disponible']);
++        } catch (Throwable $error) {
++            error_log($error->getMessage());
++            http_response_code(500);
++            echo json_encode(['estatus' => false, 'mensaje' => 'No se pudieron guardar las formas de pago']);
++        }
++        exit;
++    }
++
++    if (in_array($tipo, ['registrar', 'actualizar', 'cancelar'], true)) {
++        http_response_code(405);
++        echo json_encode(['estatus' => false, 'mensaje' => 'Usa Configurar formas de pago']);
++        exit;
++    }
++}
++
++$controller = new CatalogoController($catalogo);
+ 
+ if ($tipo == 'datatable') {
+     $controller->datatable();
+diff --git a/api/gastos.php b/api/gastos.php
+index 487fd4d..ebadd27 100644
+--- a/api/gastos.php
++++ b/api/gastos.php
+@@ -41,8 +41,6 @@ if ($tipo === 'categoria_crear') {
+     exit;
+ }
+ if ($tipo === 'registrar') {
+-    print_r($_POST);
+-    die();
+     echo json_encode($controller->registrar($_POST, $_FILES['comprobante'] ?? null), JSON_UNESCAPED_UNICODE);
+     exit;
+ }
+diff --git a/database/migracion_catalogo_formas_pago.sql b/database/migracion_catalogo_formas_pago.sql
+new file mode 100644
+index 0000000..b9eec98
+--- /dev/null
++++ b/database/migracion_catalogo_formas_pago.sql
+@@ -0,0 +1,61 @@
++CREATE TABLE IF NOT EXISTS catalogo_formas_pago (
++    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
++    clave VARCHAR(32) NOT NULL UNIQUE,
++    nombre VARCHAR(80) NOT NULL,
++    es_efectivo TINYINT(1) NOT NULL DEFAULT 0
++) ENGINE=InnoDB;
++
++INSERT INTO catalogo_formas_pago (clave, nombre, es_efectivo) VALUES
++    ('efectivo', 'Efectivo', 1), ('transferencia', 'Transferencia', 0),
++    ('tarjeta', 'Tarjeta', 0), ('cheque', 'Cheque', 0),
++    ('tarjeta_debito', 'Tarjeta de débito', 0), ('tarjeta_credito', 'Tarjeta de crédito', 0)
++ON DUPLICATE KEY UPDATE clave = VALUES(clave);
++
++ALTER TABLE formas_pago ADD COLUMN IF NOT EXISTS id_catalogo_forma_pago INT NULL;
++
++CREATE TABLE IF NOT EXISTS ferreteria_formas_pago (
++    id_ferreteria INT NOT NULL,
++    id_catalogo_forma_pago INT NOT NULL,
++    id_forma_pago INT NOT NULL UNIQUE,
++    habilitada TINYINT(1) NOT NULL DEFAULT 1,
++    PRIMARY KEY (id_ferreteria, id_catalogo_forma_pago),
++    FOREIGN KEY (id_ferreteria) REFERENCES ferreterias(id),
++    FOREIGN KEY (id_catalogo_forma_pago) REFERENCES catalogo_formas_pago(id),
++    FOREIGN KEY (id_forma_pago) REFERENCES formas_pago(id)
++) ENGINE=InnoDB;
++
++START TRANSACTION;
++
++-- Solo se vinculan nombres inequívocos. Los métodos particulares permanecen locales.
++UPDATE formas_pago fp
++JOIN catalogo_formas_pago c ON CONVERT(TRIM(fp.nombre) USING utf8mb4) COLLATE utf8mb4_unicode_ci
++    = CONVERT(c.nombre USING utf8mb4) COLLATE utf8mb4_unicode_ci
++SET fp.id_catalogo_forma_pago = c.id
++WHERE fp.id_catalogo_forma_pago IS NULL;
++
++-- Si la clasificación de la fila histórica difiere, se crea una referencia para
++-- cobros nuevos. Se conserva el indicador de efectivo de los movimientos anteriores.
++INSERT INTO formas_pago (id_ferreteria, nombre, estatus, es_efectivo, id_catalogo_forma_pago)
++SELECT DISTINCT fp.id_ferreteria, c.nombre, 1, c.es_efectivo, c.id
++FROM formas_pago fp
++JOIN catalogo_formas_pago c ON c.id = fp.id_catalogo_forma_pago
++WHERE fp.estatus = 1
++  AND NOT EXISTS (
++      SELECT 1 FROM formas_pago operativa WHERE operativa.id_ferreteria = fp.id_ferreteria
++        AND operativa.id_catalogo_forma_pago = c.id AND operativa.estatus = 1
++        AND operativa.es_efectivo = c.es_efectivo
++  )
++  AND NOT EXISTS (
++      SELECT 1 FROM ferreteria_formas_pago f WHERE f.id_ferreteria = fp.id_ferreteria
++        AND f.id_catalogo_forma_pago = c.id
++  );
++
++INSERT INTO ferreteria_formas_pago (id_ferreteria, id_catalogo_forma_pago, id_forma_pago, habilitada)
++SELECT fp.id_ferreteria, c.id, MIN(fp.id), 1
++FROM formas_pago fp
++JOIN catalogo_formas_pago c ON c.id = fp.id_catalogo_forma_pago AND c.es_efectivo = fp.es_efectivo
++WHERE fp.estatus = 1
++GROUP BY fp.id_ferreteria, c.id
++ON DUPLICATE KEY UPDATE habilitada = ferreteria_formas_pago.habilitada;
++
++COMMIT;
+diff --git a/models/Catalogo.php b/models/Catalogo.php
+index 27d3a69..8311da4 100644
+--- a/models/Catalogo.php
++++ b/models/Catalogo.php
+@@ -4,6 +4,8 @@ require_once __DIR__ . '/../config/dates.php';
+ require_once __DIR__ . '/../models/Datatable.php';
+ require_once __DIR__ . '/../utils/Tenant.php';
+ 
++require_once __DIR__ . '/FormaPago.php';
++
+ class Catalogo extends Datatable {
+     private $tablas = [
+         'categorias' => ['tabla' => 'categorias', 'columnas' => ['id', 'nombre', 'descripcion'], 'campos' => ['nombre', 'descripcion']],
+@@ -36,7 +38,7 @@ class Catalogo extends Datatable {
+ 
+     private function filtroTenant() {
+         return [
+-            'where' => 'id_ferreteria = :id_ferreteria',
++            'where' => 'id_ferreteria = :id_ferreteria' . ($this->tipo === 'formas_pago' ? ' AND ' . FormaPago::FILTRO_DISPONIBLES : ''),
+             'params' => [':id_ferreteria' => $this->id_ferreteria]
+         ];
+     }
+@@ -102,6 +104,9 @@ class Catalogo extends Datatable {
+     }
+ 
+     public function combo() {
++        if ($this->tipo === 'formas_pago') {
++            return ['estatus' => true, 'data' => (new FormaPago($this->db, $this->id_ferreteria))->opciones()];
++        }
+         $cfg = $this->config();
+         $data = $this->db->select(
+             'SELECT * FROM ' . $cfg['tabla'] . ' WHERE estatus = 1 AND id_ferreteria = ? ORDER BY nombre ASC',
+diff --git a/models/Compra.php b/models/Compra.php
+index 57fe3a2..e186552 100644
+--- a/models/Compra.php
++++ b/models/Compra.php
+@@ -4,6 +4,8 @@ require_once __DIR__ . '/../config/dates.php';
+ require_once __DIR__ . '/../models/Datatable.php';
+ require_once __DIR__ . '/../utils/Tenant.php';
+ 
++require_once __DIR__ . '/FormaPago.php';
++
+ class Compra extends Datatable {
+     private Date $fecha;
+     private ?int $id_ferreteria;
+@@ -92,8 +94,8 @@ class Compra extends Datatable {
+         if ($id_proveedor <= 0) {
+             return ['estatus' => false, 'mensaje' => 'Selecciona un proveedor'];
+         }
+-        if ($id_forma_pago <= 0) {
+-            return ['estatus' => false, 'mensaje' => 'Selecciona una forma de pago'];
++        if ($id_forma_pago <= 0 || !(new FormaPago($this->db, $this->id_ferreteria))->permite([$id_forma_pago])) {
++            return ['estatus' => false, 'mensaje' => 'Selecciona una forma de pago habilitada'];
+         }
+         if (empty($items)) {
+             return ['estatus' => false, 'mensaje' => 'Agrega al menos un producto a la compra'];
+diff --git a/models/FormaPago.php b/models/FormaPago.php
+new file mode 100644
+index 0000000..f847348
+--- /dev/null
++++ b/models/FormaPago.php
+@@ -0,0 +1,109 @@
++<?php
++require_once __DIR__ . '/../config/conexion.php';
++
++class FormaPago
++{
++    public const FILTRO_DISPONIBLES = "
++        estatus = 1 AND LOWER(TRIM(nombre)) NOT IN ('crédito', 'credito')
++        AND (id_catalogo_forma_pago IS NULL OR EXISTS (
++            SELECT 1 FROM ferreteria_formas_pago config
++            WHERE config.id_forma_pago = formas_pago.id
++              AND config.id_ferreteria = formas_pago.id_ferreteria
++              AND config.habilitada = 1
++        ))";
++
++    public function __construct(private Database $db, private ?int $empresa)
++    {
++    }
++
++    public function opciones(bool $historico = false): array
++    {
++        $filtro = $historico ? '' : ' AND ' . self::FILTRO_DISPONIBLES;
++        $filas = $this->db->select(
++            'SELECT id, nombre, es_efectivo FROM formas_pago WHERE id_ferreteria = ?'
++            . $filtro . ' ORDER BY nombre, id',
++            [$this->empresa]
++        );
++        if ($historico) {
++            $nombres = array_count_values(array_map(static fn($fila) => mb_strtolower($fila['nombre']), $filas));
++            foreach ($filas as &$fila) {
++                if ($nombres[mb_strtolower($fila['nombre'])] > 1) {
++                    $fila['nombre'] .= ' (#' . $fila['id'] . ')';
++                }
++            }
++            unset($fila);
++        }
++        return $filas;
++    }
++
++    public function permite(array $ids): bool
++    {
++        $disponibles = array_map('intval', array_column($this->opciones(), 'id'));
++        return !array_diff($ids, $disponibles);
++    }
++
++    public function configuracion(): array
++    {
++        return $this->db->select(
++            'SELECT c.id, c.nombre, COALESCE(f.habilitada, 0) AS habilitada
++             FROM catalogo_formas_pago c
++             LEFT JOIN ferreteria_formas_pago f ON f.id_catalogo_forma_pago = c.id AND f.id_ferreteria = ?
++             ORDER BY c.nombre',
++            [$this->empresa]
++        );
++    }
++
++    public function guardar(array $seleccion): bool
++    {
++        $this->db->beginTransaction();
++        try {
++            $empresa = $this->db->select('SELECT id FROM ferreterias WHERE id = ? AND estatus = 1 FOR UPDATE', [$this->empresa]);
++            $catalogo = $this->db->select('SELECT id, nombre, es_efectivo FROM catalogo_formas_pago');
++            if (!$empresa || array_diff($seleccion, array_column($catalogo, 'id'))) {
++                $this->db->rollBack();
++                return false;
++            }
++
++            $asignaciones = array_column($this->db->select(
++                'SELECT id_catalogo_forma_pago, id_forma_pago, habilitada FROM ferreteria_formas_pago WHERE id_ferreteria = ?',
++                [$this->empresa]
++            ), null, 'id_catalogo_forma_pago');
++
++            foreach ($catalogo as $forma) {
++                $id = (int)$forma['id'];
++                $habilitada = in_array($id, $seleccion, true);
++                $actual = $asignaciones[$id] ?? null;
++                if ($actual) {
++                    if ((bool)$actual['habilitada'] !== $habilitada) {
++                        $this->db->update('ferreteria_formas_pago', ['habilitada' => (int)$habilitada],
++                            'id_ferreteria = ? AND id_catalogo_forma_pago = ?', [$this->empresa, $id]);
++                    }
++                    continue;
++                }
++                if (!$habilitada) continue;
++
++                $idLocal = $this->db->select(
++                    'SELECT id FROM formas_pago WHERE id_ferreteria = ? AND id_catalogo_forma_pago = ?
++                     AND estatus = 1 AND es_efectivo = ? ORDER BY id LIMIT 1',
++                    [$this->empresa, $id, $forma['es_efectivo']]
++                )[0]['id'] ?? $this->db->insert('formas_pago', [
++                    'id_ferreteria' => $this->empresa, 'nombre' => $forma['nombre'],
++                    'estatus' => 1, 'es_efectivo' => $forma['es_efectivo'], 'id_catalogo_forma_pago' => $id,
++                ]);
++                if (!$idLocal) {
++                    throw new RuntimeException('No se pudo crear la referencia de pago');
++                }
++                $this->db->query(
++                    'INSERT INTO ferreteria_formas_pago (id_ferreteria, id_catalogo_forma_pago, id_forma_pago, habilitada)
++                     VALUES (?, ?, ?, 1)',
++                    [$this->empresa, $id, $idLocal]
++                );
++            }
++            $this->db->commit();
++            return true;
++        } catch (Throwable $error) {
++            $this->db->rollBack();
++            throw $error;
++        }
++    }
++}
+diff --git a/models/Gasto.php b/models/Gasto.php
+index fafd031..c3c2ac7 100644
+--- a/models/Gasto.php
++++ b/models/Gasto.php
+@@ -4,6 +4,8 @@ require_once __DIR__ . '/../config/dates.php';
+ require_once __DIR__ . '/../services/StorageService.php';
+ require_once __DIR__ . '/../utils/Tenant.php';
+ 
++require_once __DIR__ . '/FormaPago.php';
++
+ class Gasto {
+     private Database $db;
+     private Date $date;
+@@ -146,7 +148,7 @@ class Gasto {
+ 
+     public function obtener(int $id): array {
+         $rows = $this->db->select(
+-            'SELECT g.*, cat.nombre AS categoria, s.nombre AS sucursal FROM gastos g INNER JOIN categorias_gastos cat ON cat.id = g.id_categoria INNER JOIN sucursales s ON s.id = g.id_sucursal WHERE g.id = ? AND g.id_ferreteria = ?',
++            'SELECT g.*, fp.nombre AS forma_pago_nombre, cat.nombre AS categoria, s.nombre AS sucursal FROM gastos g LEFT JOIN formas_pago fp ON fp.id = g.id_forma_pago AND fp.id_ferreteria = g.id_ferreteria INNER JOIN categorias_gastos cat ON cat.id = g.id_categoria INNER JOIN sucursales s ON s.id = g.id_sucursal WHERE g.id = ? AND g.id_ferreteria = ?',
+             [$id, $this->ferreteria]
+         );
+         if (!$rows) return ['estatus' => false, 'mensaje' => 'Gasto no encontrado'];
+@@ -158,7 +160,7 @@ class Gasto {
+         $actual = $this->obtener($id);
+         if (!$actual['estatus']) return $actual;
+         if ((int)$actual['data']['estatus'] !== 1) return ['estatus' => false, 'mensaje' => 'No se puede editar un gasto cancelado'];
+-        $values = $this->validarDatos($data);
++        $values = $this->validarDatos($data, $actual['data']);
+         if (!$values['estatus']) return $values;
+ 
+         $comprobante = $actual['data']['comprobante'];
+@@ -175,6 +177,7 @@ class Gasto {
+                 'id_sucursal' => $values['id_sucursal'],
+                 'id_categoria' => $values['id_categoria'],
+                 'monto' => $values['monto'],
++                'id_forma_pago' => $values['formas_pago'],
+                 'fecha' => $values['fecha'],
+                 'folio' => $values['folio'],
+                 'descripcion' => $values['descripcion'],
+@@ -197,7 +200,7 @@ class Gasto {
+         return ['estatus' => true, 'mensaje' => 'Gasto cancelado; el comprobante se conservó en el historial'];
+     }
+ 
+-    private function validarDatos(array $data): array {
++    private function validarDatos(array $data, ?array $actual = null): array {
+         $sucursal = (int)($data['id_sucursal'] ?? 0);
+         $categoria = (int)($data['id_categoria'] ?? 0);
+         $monto = round((float)($data['monto'] ?? 0), 2);
+@@ -216,8 +219,16 @@ class Gasto {
+         if (!$branch) return ['estatus' => false, 'mensaje' => 'La sucursal no pertenece a este negocio o está inactiva'];
+         if (!$categoryRow) return ['estatus' => false, 'mensaje' => 'La categoría no pertenece a este negocio o está inactiva'];
+ 
++        $formaAnterior = isset($actual['id_forma_pago']) ? (int)$actual['id_forma_pago'] : null;
++        $formaPago = $data['formas_pago'] ?? '';
++        $formaPago = $formaPago === '' ? $formaAnterior : filter_var($formaPago, FILTER_VALIDATE_INT);
++        $conservaAnterior = $actual !== null && $formaPago === $formaAnterior;
++        if (!$conservaAnterior && (!$formaPago || !(new FormaPago($this->db, $this->ferreteria))->permite([$formaPago]))) {
++            return ['estatus' => false, 'mensaje' => 'Selecciona una forma de pago habilitada'];
++        }
++
+         return ['estatus' => true, 
+-        'id_sucursal' => $sucursal, 'id_categoria' => $categoria, 'monto' => $monto, 'fecha' => $fecha, 'folio' => $folio ?: null, 'descripcion' => $descripcion, 'formas_pago' => (int)($data['formas_pago'] ?? 1)];
++        'id_sucursal' => $sucursal, 'id_categoria' => $categoria, 'monto' => $monto, 'fecha' => $fecha, 'folio' => $folio ?: null, 'descripcion' => $descripcion, 'formas_pago' => $formaPago];
+     }
+ 
+     private function subirComprobante(array $file): array {
+diff --git a/models/PuntoVenta.php b/models/PuntoVenta.php
+index 6bb648b..6ee470a 100644
+--- a/models/PuntoVenta.php
++++ b/models/PuntoVenta.php
+@@ -5,6 +5,8 @@ require_once __DIR__ . '/../utils/Tenant.php';
+ 
+ require_once __DIR__ . '/../utils/UnidadManejo.php';
+ 
++require_once __DIR__ . '/FormaPago.php';
++
+ class PuntoVenta
+ {
+     private Database $db;
+@@ -611,13 +613,7 @@ private function normalizarPagos(array $pagosEntrada): array
+     }
+ 
+     $ids = array_values(array_unique(array_column($pagos, 'id_forma_pago')));
+-    $ph = implode(',', array_fill(0, count($ids), '?'));
+-    $validas = $this->db->select(
+-        "SELECT id FROM formas_pago
+-         WHERE id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito' AND id IN ($ph)",
+-        array_merge([$this->id_ferreteria], $ids)
+-    );
+-    if (count($validas) !== count($ids)) {
++    if (!(new FormaPago($this->db, $this->id_ferreteria))->permite($ids)) {
+         return ['estatus' => false, 'mensaje' => 'Alguna forma de pago seleccionada no está disponible'];
+     }
+ 
+diff --git a/models/Venta.php b/models/Venta.php
+index 0f466d1..162db39 100644
+--- a/models/Venta.php
++++ b/models/Venta.php
+@@ -10,6 +10,8 @@ require_once __DIR__ . '/../services/CfdiConceptEditor.php';
+ 
+ use App\Services\CfdiConceptEditor; // Ajusta el namespace según corresponda a tu estructura
+ 
++require_once __DIR__ . '/FormaPago.php';
++
+ class Venta extends Datatable
+ {
+     private const UUID_RE = '/^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$/';
+@@ -150,10 +152,7 @@ class Venta extends Datatable
+         }
+         $venta[0]['total_pagado'] = round($total_pagado, 2);
+         $venta[0]['saldo_pendiente'] = max(0, round((float)$venta[0]['total'] - $total_pagado, 2));
+-        $formas_pago = $this->db->select(
+-            "SELECT id, nombre FROM formas_pago WHERE id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito' ORDER BY nombre ASC",
+-            [$this->id_ferreteria]
+-        );
++        $formas_pago = (new FormaPago($this->db, $this->id_ferreteria))->opciones();
+ 
+         return [
+             'estatus' => true,
+@@ -231,10 +230,7 @@ class Venta extends Datatable
+         $venta[0]['total_pagado'] = round($total_pagado, 2);
+         $venta[0]['saldo_pendiente'] = max(0, round((float)$venta[0]['total'] - $total_pagado, 2));
+ 
+-        $formas_pago = $this->db->select(
+-            "SELECT id, nombre FROM formas_pago WHERE id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito' ORDER BY nombre ASC",
+-            [$this->id_ferreteria]
+-        );
++        $formas_pago = (new FormaPago($this->db, $this->id_ferreteria))->opciones();
+ 
+         $documentos = $this->db->select(
+             'SELECT id,version,tipo_cfdi,folio,fecha_cfdi,issuer_id,uuid,estado,relacion_tipo,uuid_relacionado,documento_sustituido_id,sat_status
+@@ -356,11 +352,7 @@ class Venta extends Datatable
+                 return ['estatus' => false, 'mensaje' => 'El abono no puede ser mayor al saldo de ' . number_format($saldo, 2)];
+             }
+ 
+-            $forma_pago = $this->db->select(
+-                "SELECT id FROM formas_pago WHERE id = ? AND id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito'",
+-                [$id_forma_pago, $this->id_ferreteria]
+-            );
+-            if (empty($forma_pago)) {
++            if (!(new FormaPago($this->db, $this->id_ferreteria))->permite([$id_forma_pago])) {
+                 $this->db->rollBack();
+                 return ['estatus' => false, 'mensaje' => 'La forma de pago seleccionada no está disponible'];
+             }
+diff --git a/src/catalogo.php b/src/catalogo.php
+index 0a72521..6eb0388 100644
+--- a/src/catalogo.php
++++ b/src/catalogo.php
+@@ -26,7 +26,13 @@ include "vistas/general/header.php";
+                         </div>
+                         <div class="col-md-4 text-end">
+                             <a href="<?php echo BASE_URL; ?>catalogos" class="btn btn-secondary">Volver</a>
+-                            <div class="btn btn-success" onclick="agregarCatalogo()">Agregar <?php echo $meta[1]; ?></div>
++                            <?php if ($tipo === 'formas_pago'): ?>
++                                <?php if ($controller_permiso->validarAcceso(2, CPERMISO::EDITAR_CATALOGOS->value)['estatus']): ?>
++                                    <button type="button" class="btn btn-primary" id="configurar-formas-pago">Configurar formas de pago</button>
++                                <?php endif; ?>
++                            <?php else: ?>
++                                <div class="btn btn-success" onclick="agregarCatalogo()">Agregar <?php echo $meta[1]; ?></div>
++                            <?php endif; ?>
+                         </div>
+                     </div>
+                     <div class="card">
+diff --git a/src/js/catalogos/catalogos.js b/src/js/catalogos/catalogos.js
+index 7889507..50baaa9 100644
+--- a/src/js/catalogos/catalogos.js
++++ b/src/js/catalogos/catalogos.js
+@@ -94,7 +94,69 @@ window.cancelarCatalogo = (id) => {
+   });
+ };
+ 
++async function configurarFormasPago() {
++  const endpoint = BASE_URL + 'api/catalogos.php?catalogo=formas_pago&tipo=';
++  const consultar = async (accion, opciones) => {
++    const respuesta = await fetch(endpoint + accion, opciones);
++    const resultado = await respuesta.json();
++    if (!respuesta.ok || !resultado.estatus) throw new Error(resultado.mensaje || 'No se pudo completar la operación');
++    return resultado;
++  };
++
++  let config;
++  try {
++    config = await consultar('configurar');
++  } catch (error) {
++    Swal.fire({ icon: 'error', title: 'No se pudo abrir la configuración', text: error.message });
++    return;
++  }
++
++  const lista = document.createElement('div');
++  lista.className = 'text-start';
++  for (const metodo of config.data) {
++    const fila = document.createElement('label');
++    fila.className = 'd-flex align-items-center gap-2 py-2 border-bottom';
++    const casilla = document.createElement('input');
++    casilla.type = 'checkbox';
++    casilla.className = 'form-check-input mt-0';
++    casilla.value = metodo.id;
++    casilla.checked = Number(metodo.habilitada) === 1;
++    fila.append(casilla, document.createTextNode(metodo.nombre));
++    lista.append(fila);
++  }
++
++  const resultado = await Swal.fire({
++    title: 'Formas de pago del negocio',
++    html: lista,
++    showCancelButton: true,
++    confirmButtonText: 'Guardar',
++    cancelButtonText: 'Cancelar',
++    showLoaderOnConfirm: true,
++    allowOutsideClick: () => !Swal.isLoading(),
++    preConfirm: async () => {
++      const seleccion = Array.from(lista.querySelectorAll('input:checked'), item => Number(item.value));
++      try {
++        return await consultar('guardar_configuracion', {
++          method: 'POST',
++          body: new URLSearchParams({ csrf: config.csrf, seleccion: JSON.stringify(seleccion) }),
++        });
++      } catch (error) {
++        // SweetAlert2 interpreta HTML en el mensaje de validación.
++        const texto = document.createElement('span');
++        texto.textContent = error.message;
++        Swal.showValidationMessage(texto.innerHTML);
++        return false;
++      }
++    },
++  });
++  if (resultado.isConfirmed) {
++    Toast.fire({ icon: 'success', title: resultado.value.mensaje });
++    tabla.ajax.reload(null, false);
++  }
++}
++
+ $(document).ready(function () {
++  document.getElementById('configurar-formas-pago')?.addEventListener('click', configurarFormasPago);
+   const columns = [
+     { data: 'id', title: '#' },
+     { data: 'nombre', title: 'Nombre' }
+@@ -108,7 +170,7 @@ $(document).ready(function () {
+       ? '<span class="badge bg-success">Activo</span>'
+       : '<span class="badge bg-secondary">Inactivo</span>'
+   });
+-  columns.push({
++  if (CATALOGO !== 'formas_pago') columns.push({
+     data: null, title: 'Opciones', render: function (data, type, row) {
+       return `
+         <div class="btn btn-primary btn-sm" onclick="editarCatalogo(${row.id})"><i class="fa-solid fa-pen-to-square"></i></div>
+diff --git a/src/js/compras/compras.js b/src/js/compras/compras.js
+index 966b7b6..789ac7d 100644
+--- a/src/js/compras/compras.js
++++ b/src/js/compras/compras.js
+@@ -169,7 +169,7 @@ $(document).ready(function () {
+       { name: 'folio', label: 'Folio', placeholder: 'Folio' },
+       { name: 'numero_documento', label: 'Factura / remisión', placeholder: 'Número de documento' },
+       { name: 'proveedor', label: 'Proveedor', type: 'select', endpoint: 'api/proveedores.php?tipo=combo', liveSearch: true },
+-      { name: 'forma_pago', label: 'Forma de pago', type: 'select', endpoint: 'api/catalogos.php?tipo=combo&catalogo=formas_pago', liveSearch: true }
++      { name: 'forma_pago', label: 'Forma de pago', type: 'select', endpoint: 'api/catalogos.php?tipo=combo&catalogo=formas_pago&historico=1', liveSearch: true }
+     ]
+   });
+ });
+\ No newline at end of file
+diff --git a/src/js/gastos/gastos.js b/src/js/gastos/gastos.js
+index 767a179..69d1fd5 100644
+--- a/src/js/gastos/gastos.js
++++ b/src/js/gastos/gastos.js
+@@ -72,21 +72,15 @@ async function abrirFormulario(gasto = null) {
+     if (categorias.length === 0) return;
+   }
+ 
+-   let formasPago;
+-   $.get(BASE_URL + 'api/punto_venta.php?tipo=catalogos', function (resp) {
+-    if (!resp.estatus) return;
+-    formasPago = resp.data.formas_pago || [];
+-
+-    const selectFp = document.getElementById('gasto-forma-pago');
+-    selectFp.innerHTML = '';
+-    formasPago.forEach((f) => {
+-      selectFp.innerHTML += `<option value="${f.id}">${f.nombre}</option>`;
+-    });
+-    if (formasPago.length) {
+-      $('#gasto-forma-pago').val(String(formasPago[0].id));
+-    }
+-    $('#gasto-forma-pago').selectpicker('refresh');
+-  }, 'json');
++  let formasPago;
++  try {
++    const respuesta = await $.getJSON(BASE_URL + 'api/catalogos.php?tipo=combo&catalogo=formas_pago');
++    if (!respuesta.estatus) throw new Error(respuesta.mensaje);
++    formasPago = respuesta.data;
++  } catch (error) {
++    Toast.fire({ icon: 'error', title: 'No se pudieron cargar las formas de pago' });
++    return;
++  }
+ 
+   const editing = Boolean(gasto);
+   const today = new Date();
+@@ -101,11 +95,11 @@ async function abrirFormulario(gasto = null) {
+       <div class="row">
+         <div class="col-md-3 mb-3"><label class="form-label" for="gasto-sucursal">Sucursal *</label><select id="gasto-sucursal" class="selectpicker w-100" data-live-search="true" required></select></div>
+         <div class="col-md-3 mb-3"><label class="form-label" for="gasto-categoria">Categoría *</label><select id="gasto-categoria" class="selectpicker w-100" data-live-search="true" required></select></div>
+-        <div class="col-md-3 mb-3"><label class="form-label" for="gasto-categoria">Forma de pago *</label>
++        <div class="col-md-3 mb-3"><label class="form-label" for="gasto-forma-pago">Forma de pago</label>
+         <select id="gasto-forma-pago" class="selectpicker w-100" data-live-search="true" required></select></div>
+       </div>
+       <div class="row">
+-        <div class="col-md-4 mb-3"><label class="form-label" for="gasto-monto">Monto *</label><input id="gasto-monto" class="form-control" type="number" min="0.01" step="0.01" required value="${editing ? formatearMoneda(gasto.monto) : ''}"></div>
++        <div class="col-md-4 mb-3"><label class="form-label" for="gasto-monto">Monto *</label><input id="gasto-monto" class="form-control" type="number" min="0.01" step="0.01" required value="${editing ? Number(gasto.monto).toFixed(2) : ''}"></div>
+         <div class="col-md-4 mb-3"><label class="form-label" for="gasto-fecha">Fecha *</label><input id="gasto-fecha" class="form-control" type="date" required value="${escapeHtml(editing ? gasto.fecha : localToday)}"></div>
+         <div class="col-md-4 mb-3"><label class="form-label" for="gasto-folio">No. folio / factura</label><input id="gasto-folio" class="form-control" maxlength="100" value="${escapeHtml(gasto?.folio || '')}"></div>
+       </div>
+@@ -123,6 +117,15 @@ async function abrirFormulario(gasto = null) {
+       $(category).selectpicker({ liveSearch: true, noneSelectedText: 'Selecciona una categoría' });
+       cargarOpciones(branch, sucursales, 'id', 'nombre', gasto?.id_sucursal || ''); 
+       cargarOpciones(category, categorias, 'id', 'nombre', gasto?.id_categoria || '');
++      const forma = document.getElementById('gasto-forma-pago');
++      const idAnterior = gasto?.id_forma_pago;
++      forma.add(new Option(editing && !idAnterior ? 'Sin forma de pago registrada' : 'Selecciona una forma de pago', ''));
++      for (const item of formasPago) forma.add(new Option(item.nombre, item.id));
++      if (idAnterior && !formasPago.some(item => String(item.id) === String(idAnterior))) {
++        forma.add(new Option((gasto.forma_pago_nombre || 'Forma histórica') + ' (histórica)', idAnterior));
++      }
++      forma.value = String(idAnterior || '');
++      $(forma).selectpicker({ liveSearch: true });
+     },
+     preConfirm: () => {
+       const file = document.getElementById('gasto-comprobante').files[0];
+@@ -140,7 +143,10 @@ async function abrirFormulario(gasto = null) {
+         descripcion: document.getElementById('gasto-descripcion').value.trim(),
+         comprobante: file || null
+       };
+-      console.log(payload);
++      if (!editing && !payload.formas_pago) {
++        Swal.showValidationMessage('Selecciona una forma de pago');
++        return false;
++      }
+       if (!payload.id_sucursal || !payload.id_categoria || !payload.fecha || !payload.descripcion || Number(payload.monto) <= 0) {
+         Swal.showValidationMessage('Completa sucursal, categoría, monto, fecha y descripción');
+         return false;
+diff --git a/src/js/ventas/ventas.js b/src/js/ventas/ventas.js
+index de60945..1b26f74 100644
+--- a/src/js/ventas/ventas.js
++++ b/src/js/ventas/ventas.js
+@@ -581,7 +581,7 @@ $(document).ready(function () {
+         name: "forma_pago",
+         label: "Forma de pago",
+         type: "select",
+-        endpoint: "api/catalogos.php?tipo=combo&catalogo=formas_pago",
++        endpoint: "api/catalogos.php?tipo=combo&catalogo=formas_pago&historico=1",
+         liveSearch: true,
+       },
+       {
+diff --git a/static/js/catalogos/catalogos.js b/static/js/catalogos/catalogos.js
+index 7889507..50baaa9 100644
+--- a/static/js/catalogos/catalogos.js
++++ b/static/js/catalogos/catalogos.js
+@@ -94,7 +94,69 @@ window.cancelarCatalogo = (id) => {
+   });
+ };
+ 
++async function configurarFormasPago() {
++  const endpoint = BASE_URL + 'api/catalogos.php?catalogo=formas_pago&tipo=';
++  const consultar = async (accion, opciones) => {
++    const respuesta = await fetch(endpoint + accion, opciones);
++    const resultado = await respuesta.json();
++    if (!respuesta.ok || !resultado.estatus) throw new Error(resultado.mensaje || 'No se pudo completar la operación');
++    return resultado;
++  };
++
++  let config;
++  try {
++    config = await consultar('configurar');
++  } catch (error) {
++    Swal.fire({ icon: 'error', title: 'No se pudo abrir la configuración', text: error.message });
++    return;
++  }
++
++  const lista = document.createElement('div');
++  lista.className = 'text-start';
++  for (const metodo of config.data) {
++    const fila = document.createElement('label');
++    fila.className = 'd-flex align-items-center gap-2 py-2 border-bottom';
++    const casilla = document.createElement('input');
++    casilla.type = 'checkbox';
++    casilla.className = 'form-check-input mt-0';
++    casilla.value = metodo.id;
++    casilla.checked = Number(metodo.habilitada) === 1;
++    fila.append(casilla, document.createTextNode(metodo.nombre));
++    lista.append(fila);
++  }
++
++  const resultado = await Swal.fire({
++    title: 'Formas de pago del negocio',
++    html: lista,
++    showCancelButton: true,
++    confirmButtonText: 'Guardar',
++    cancelButtonText: 'Cancelar',
++    showLoaderOnConfirm: true,
++    allowOutsideClick: () => !Swal.isLoading(),
++    preConfirm: async () => {
++      const seleccion = Array.from(lista.querySelectorAll('input:checked'), item => Number(item.value));
++      try {
++        return await consultar('guardar_configuracion', {
++          method: 'POST',
++          body: new URLSearchParams({ csrf: config.csrf, seleccion: JSON.stringify(seleccion) }),
++        });
++      } catch (error) {
++        // SweetAlert2 interpreta HTML en el mensaje de validación.
++        const texto = document.createElement('span');
++        texto.textContent = error.message;
++        Swal.showValidationMessage(texto.innerHTML);
++        return false;
++      }
++    },
++  });
++  if (resultado.isConfirmed) {
++    Toast.fire({ icon: 'success', title: resultado.value.mensaje });
++    tabla.ajax.reload(null, false);
++  }
++}
++
+ $(document).ready(function () {
++  document.getElementById('configurar-formas-pago')?.addEventListener('click', configurarFormasPago);
+   const columns = [
+     { data: 'id', title: '#' },
+     { data: 'nombre', title: 'Nombre' }
+@@ -108,7 +170,7 @@ $(document).ready(function () {
+       ? '<span class="badge bg-success">Activo</span>'
+       : '<span class="badge bg-secondary">Inactivo</span>'
+   });
+-  columns.push({
++  if (CATALOGO !== 'formas_pago') columns.push({
+     data: null, title: 'Opciones', render: function (data, type, row) {
+       return `
+         <div class="btn btn-primary btn-sm" onclick="editarCatalogo(${row.id})"><i class="fa-solid fa-pen-to-square"></i></div>
+diff --git a/static/js/compras/compras.js b/static/js/compras/compras.js
+index 966b7b6..789ac7d 100644
+--- a/static/js/compras/compras.js
++++ b/static/js/compras/compras.js
+@@ -169,7 +169,7 @@ $(document).ready(function () {
+       { name: 'folio', label: 'Folio', placeholder: 'Folio' },
+       { name: 'numero_documento', label: 'Factura / remisión', placeholder: 'Número de documento' },
+       { name: 'proveedor', label: 'Proveedor', type: 'select', endpoint: 'api/proveedores.php?tipo=combo', liveSearch: true },
+-      { name: 'forma_pago', label: 'Forma de pago', type: 'select', endpoint: 'api/catalogos.php?tipo=combo&catalogo=formas_pago', liveSearch: true }
++      { name: 'forma_pago', label: 'Forma de pago', type: 'select', endpoint: 'api/catalogos.php?tipo=combo&catalogo=formas_pago&historico=1', liveSearch: true }
+     ]
+   });
+ });
+\ No newline at end of file
+diff --git a/static/js/gastos/gastos.js b/static/js/gastos/gastos.js
+index 767a179..69d1fd5 100644
+--- a/static/js/gastos/gastos.js
++++ b/static/js/gastos/gastos.js
+@@ -72,21 +72,15 @@ async function abrirFormulario(gasto = null) {
+     if (categorias.length === 0) return;
+   }
+ 
+-   let formasPago;
+-   $.get(BASE_URL + 'api/punto_venta.php?tipo=catalogos', function (resp) {
+-    if (!resp.estatus) return;
+-    formasPago = resp.data.formas_pago || [];
+-
+-    const selectFp = document.getElementById('gasto-forma-pago');
+-    selectFp.innerHTML = '';
+-    formasPago.forEach((f) => {
+-      selectFp.innerHTML += `<option value="${f.id}">${f.nombre}</option>`;
+-    });
+-    if (formasPago.length) {
+-      $('#gasto-forma-pago').val(String(formasPago[0].id));
+-    }
+-    $('#gasto-forma-pago').selectpicker('refresh');
+-  }, 'json');
++  let formasPago;
++  try {
++    const respuesta = await $.getJSON(BASE_URL + 'api/catalogos.php?tipo=combo&catalogo=formas_pago');
++    if (!respuesta.estatus) throw new Error(respuesta.mensaje);
++    formasPago = respuesta.data;
++  } catch (error) {
++    Toast.fire({ icon: 'error', title: 'No se pudieron cargar las formas de pago' });
++    return;
++  }
+ 
+   const editing = Boolean(gasto);
+   const today = new Date();
+@@ -101,11 +95,11 @@ async function abrirFormulario(gasto = null) {
+       <div class="row">
+         <div class="col-md-3 mb-3"><label class="form-label" for="gasto-sucursal">Sucursal *</label><select id="gasto-sucursal" class="selectpicker w-100" data-live-search="true" required></select></div>
+         <div class="col-md-3 mb-3"><label class="form-label" for="gasto-categoria">Categoría *</label><select id="gasto-categoria" class="selectpicker w-100" data-live-search="true" required></select></div>
+-        <div class="col-md-3 mb-3"><label class="form-label" for="gasto-categoria">Forma de pago *</label>
++        <div class="col-md-3 mb-3"><label class="form-label" for="gasto-forma-pago">Forma de pago</label>
+         <select id="gasto-forma-pago" class="selectpicker w-100" data-live-search="true" required></select></div>
+       </div>
+       <div class="row">
+-        <div class="col-md-4 mb-3"><label class="form-label" for="gasto-monto">Monto *</label><input id="gasto-monto" class="form-control" type="number" min="0.01" step="0.01" required value="${editing ? formatearMoneda(gasto.monto) : ''}"></div>
++        <div class="col-md-4 mb-3"><label class="form-label" for="gasto-monto">Monto *</label><input id="gasto-monto" class="form-control" type="number" min="0.01" step="0.01" required value="${editing ? Number(gasto.monto).toFixed(2) : ''}"></div>
+         <div class="col-md-4 mb-3"><label class="form-label" for="gasto-fecha">Fecha *</label><input id="gasto-fecha" class="form-control" type="date" required value="${escapeHtml(editing ? gasto.fecha : localToday)}"></div>
+         <div class="col-md-4 mb-3"><label class="form-label" for="gasto-folio">No. folio / factura</label><input id="gasto-folio" class="form-control" maxlength="100" value="${escapeHtml(gasto?.folio || '')}"></div>
+       </div>
+@@ -123,6 +117,15 @@ async function abrirFormulario(gasto = null) {
+       $(category).selectpicker({ liveSearch: true, noneSelectedText: 'Selecciona una categoría' });
+       cargarOpciones(branch, sucursales, 'id', 'nombre', gasto?.id_sucursal || ''); 
+       cargarOpciones(category, categorias, 'id', 'nombre', gasto?.id_categoria || '');
++      const forma = document.getElementById('gasto-forma-pago');
++      const idAnterior = gasto?.id_forma_pago;
++      forma.add(new Option(editing && !idAnterior ? 'Sin forma de pago registrada' : 'Selecciona una forma de pago', ''));
++      for (const item of formasPago) forma.add(new Option(item.nombre, item.id));
++      if (idAnterior && !formasPago.some(item => String(item.id) === String(idAnterior))) {
++        forma.add(new Option((gasto.forma_pago_nombre || 'Forma histórica') + ' (histórica)', idAnterior));
++      }
++      forma.value = String(idAnterior || '');
++      $(forma).selectpicker({ liveSearch: true });
+     },
+     preConfirm: () => {
+       const file = document.getElementById('gasto-comprobante').files[0];
+@@ -140,7 +143,10 @@ async function abrirFormulario(gasto = null) {
+         descripcion: document.getElementById('gasto-descripcion').value.trim(),
+         comprobante: file || null
+       };
+-      console.log(payload);
++      if (!editing && !payload.formas_pago) {
++        Swal.showValidationMessage('Selecciona una forma de pago');
++        return false;
++      }
+       if (!payload.id_sucursal || !payload.id_categoria || !payload.fecha || !payload.descripcion || Number(payload.monto) <= 0) {
+         Swal.showValidationMessage('Completa sucursal, categoría, monto, fecha y descripción');
+         return false;
+diff --git a/static/js/ventas/ventas.js b/static/js/ventas/ventas.js
+index de60945..1b26f74 100644
+--- a/static/js/ventas/ventas.js
++++ b/static/js/ventas/ventas.js
+@@ -581,7 +581,7 @@ $(document).ready(function () {
+         name: "forma_pago",
+         label: "Forma de pago",
+         type: "select",
+-        endpoint: "api/catalogos.php?tipo=combo&catalogo=formas_pago",
++        endpoint: "api/catalogos.php?tipo=combo&catalogo=formas_pago&historico=1",
+         liveSearch: true,
+       },
+       {

@@ -26,12 +26,12 @@ class ReportService {
         ],
         'ventas' => [
             'select' => "v.id, v.folio, v.fecha_registro, COALESCE(c.nombre, 'Público en general') AS cliente, v.factura_metodo_pago, fp.nombre AS forma_pago, v.tipo_venta, v.total, CASE WHEN v.tipo_venta = 'credito' THEN GREATEST(v.total - COALESCE((SELECT SUM(a.monto) FROM abonos_venta a WHERE a.id_venta = v.id), 0), 0) ELSE 0 END AS saldo_pendiente, v.estatus_factura, v.estatus, CONCAT(u.nombre, ' ', u.apellido) AS cajero",
-            'from' => 'ventas v LEFT JOIN clientes c ON c.id = v.id_cliente LEFT JOIN formas_pago fp ON fp.id = v.id_forma_pago LEFT JOIN usuarios u ON u.id = v.id_usuario',
+            'from' => 'ventas v LEFT JOIN clientes c ON c.id = v.id_cliente LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal LEFT JOIN usuarios u ON u.id = v.id_usuario',
             'scope' => 'v.id_ferreteria = :ferreteria AND v.id_sucursal = :sucursal', 'date' => 'v.fecha_registro',
             'search' => ['v.folio', 'c.nombre', 'fp.nombre', 'u.nombre', 'u.apellido'],
             'filters' => [
                 'folio' => ['v.folio LIKE', 'like'], 'cliente' => ['c.nombre LIKE', 'like'],
-                'forma_pago' => ['v.id_forma_pago =', 'equal'], 'tipo_venta' => ['v.tipo_venta =', 'equal'],
+                'forma_pago' => ['', 'forma_venta'], 'tipo_venta' => ['v.tipo_venta =', 'equal'],
                 'estatus_factura' => ['v.estatus_factura =', 'equal'], 'estatus' => ['v.estatus =', 'equal']
             ],
             'columns' => ['id' => 'ID', 'folio' => 'Folio', 'fecha_registro' => 'Fecha', 'cliente' => 'Cliente', 'forma_pago' => 'Forma de pago', 'tipo_venta' => 'Tipo de venta', 'total' => 'Total', 'saldo_pendiente' => 'Saldo pendiente', 'estatus_factura' => 'Factura', 'estatus' => 'Estatus', 'cajero' => 'Atendió'],
@@ -179,6 +179,15 @@ class ReportService {
                 continue;
             }
             $placeholder = ':filter_' . $key;
+            if ($kind === 'forma_venta') {
+                $parts[] = "EXISTS (
+                    SELECT 1 FROM vista_ventas_formas_pago vp
+                    WHERE vp.id_venta = v.id AND vp.id_ferreteria = v.id_ferreteria
+                      AND vp.id_sucursal = v.id_sucursal AND vp.id_forma_pago = {$placeholder}
+                )";
+                $params[$placeholder] = $value;
+                continue;
+            }
             $parts[] = $sql . ' ' . $placeholder;
             $params[$placeholder] = $kind === 'like' ? '%' . $value . '%' : $value;
         }

@@ -5,6 +5,8 @@ require_once __DIR__ . '/../utils/Tenant.php';
 
 require_once __DIR__ . '/../utils/UnidadManejo.php';
 
+require_once __DIR__ . '/FormaPago.php';
+
 class PuntoVenta
 {
     private Database $db;
@@ -351,33 +353,6 @@ class PuntoVenta
 
         $folio = 'TK-' . strtoupper(substr(uniqid(), -6)) . '-' . date('dmy');
 
-       /*  $subtotal = round($subtotal, 2);
-        $total = $subtotal;
-        if ($tipo_venta === 'contado' && !$id_forma_pago) {
-            return ['estatus' => false, 'mensaje' => 'Selecciona una forma de pago'];
-        }
-        if ($abono_inicial > $total) {
-            return ['estatus' => false, 'mensaje' => 'El abono inicial no puede superar el total de la venta'];
-        }
-        if ($tipo_venta === 'contado') {
-            $abono_inicial = $total;
-        }
-        if ($tipo_venta === 'credito' && $abono_inicial > 0 && !$id_forma_pago) {
-            return ['estatus' => false, 'mensaje' => 'Selecciona la forma de pago del abono inicial'];
-        }
-        if ($tipo_venta === 'credito' && $abono_inicial === 0.0) {
-            $id_forma_pago = null;
-        }
-        if ($id_forma_pago) {
-            $formaPagoValida = $this->db->select(
-                "SELECT id FROM formas_pago WHERE id = ? AND id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito'",
-                [$id_forma_pago, $this->id_ferreteria]
-            );
-            if (empty($formaPagoValida)) {
-                return ['estatus' => false, 'mensaje' => 'La forma de pago seleccionada no está disponible'];
-            }
-        }
-        $folio = 'TK-' . strtoupper(substr(uniqid(), -6)) . '-' . date('dmy'); */
 
         try {
             $this->db->beginTransaction();
@@ -611,13 +586,7 @@ private function normalizarPagos(array $pagosEntrada): array
     }
 
     $ids = array_values(array_unique(array_column($pagos, 'id_forma_pago')));
-    $ph = implode(',', array_fill(0, count($ids), '?'));
-    $validas = $this->db->select(
-        "SELECT id FROM formas_pago
-         WHERE id_ferreteria = ? AND estatus = 1 AND LOWER(nombre) <> 'crédito' AND id IN ($ph)",
-        array_merge([$this->id_ferreteria], $ids)
-    );
-    if (count($validas) !== count($ids)) {
+    if (!(new FormaPago($this->db, $this->id_ferreteria))->permite($ids)) {
         return ['estatus' => false, 'mensaje' => 'Alguna forma de pago seleccionada no está disponible'];
     }
 

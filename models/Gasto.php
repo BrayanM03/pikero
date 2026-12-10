@@ -4,6 +4,8 @@ require_once __DIR__ . '/../config/dates.php';
 require_once __DIR__ . '/../services/StorageService.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 
+require_once __DIR__ . '/FormaPago.php';
+
 class Gasto {
     private Database $db;
     private Date $date;
@@ -146,7 +148,7 @@ class Gasto {
 
     public function obtener(int $id): array {
         $rows = $this->db->select(
-            'SELECT g.*, cat.nombre AS categoria, s.nombre AS sucursal FROM gastos g INNER JOIN categorias_gastos cat ON cat.id = g.id_categoria INNER JOIN sucursales s ON s.id = g.id_sucursal WHERE g.id = ? AND g.id_ferreteria = ?',
+            'SELECT g.*, fp.nombre AS forma_pago_nombre, cat.nombre AS categoria, s.nombre AS sucursal FROM gastos g LEFT JOIN formas_pago fp ON fp.id = g.id_forma_pago INNER JOIN categorias_gastos cat ON cat.id = g.id_categoria INNER JOIN sucursales s ON s.id = g.id_sucursal WHERE g.id = ? AND g.id_ferreteria = ?',
             [$id, $this->ferreteria]
         );
         if (!$rows) return ['estatus' => false, 'mensaje' => 'Gasto no encontrado'];
@@ -158,7 +160,7 @@ class Gasto {
         $actual = $this->obtener($id);
         if (!$actual['estatus']) return $actual;
         if ((int)$actual['data']['estatus'] !== 1) return ['estatus' => false, 'mensaje' => 'No se puede editar un gasto cancelado'];
-        $values = $this->validarDatos($data);
+        $values = $this->validarDatos($data, $actual['data']);
         if (!$values['estatus']) return $values;
 
         $comprobante = $actual['data']['comprobante'];
@@ -175,6 +177,7 @@ class Gasto {
                 'id_sucursal' => $values['id_sucursal'],
                 'id_categoria' => $values['id_categoria'],
                 'monto' => $values['monto'],
+                'id_forma_pago' => $values['formas_pago'],
                 'fecha' => $values['fecha'],
                 'folio' => $values['folio'],
                 'descripcion' => $values['descripcion'],
@@ -197,7 +200,7 @@ class Gasto {
         return ['estatus' => true, 'mensaje' => 'Gasto cancelado; el comprobante se conservó en el historial'];
     }
 
-    private function validarDatos(array $data): array {
+    private function validarDatos(array $data, ?array $actual = null): array {
         $sucursal = (int)($data['id_sucursal'] ?? 0);
         $categoria = (int)($data['id_categoria'] ?? 0);
         $monto = round((float)($data['monto'] ?? 0), 2);
@@ -216,8 +219,16 @@ class Gasto {
         if (!$branch) return ['estatus' => false, 'mensaje' => 'La sucursal no pertenece a este negocio o está inactiva'];
         if (!$categoryRow) return ['estatus' => false, 'mensaje' => 'La categoría no pertenece a este negocio o está inactiva'];
 
+        $formaAnterior = isset($actual['id_forma_pago']) ? (int)$actual['id_forma_pago'] : null;
+        $formaPago = $data['formas_pago'] ?? '';
+        $formaPago = $formaPago === '' ? $formaAnterior : filter_var($formaPago, FILTER_VALIDATE_INT);
+        $conservaAnterior = $actual !== null && $formaPago === $formaAnterior;
+        if (!$conservaAnterior && (!$formaPago || !(new FormaPago($this->db, $this->ferreteria))->permite([$formaPago]))) {
+            return ['estatus' => false, 'mensaje' => 'Selecciona una forma de pago habilitada'];
+        }
+
         return ['estatus' => true, 
-        'id_sucursal' => $sucursal, 'id_categoria' => $categoria, 'monto' => $monto, 'fecha' => $fecha, 'folio' => $folio ?: null, 'descripcion' => $descripcion, 'formas_pago' => (int)($data['formas_pago'] ?? 1)];
+        'id_sucursal' => $sucursal, 'id_categoria' => $categoria, 'monto' => $monto, 'fecha' => $fecha, 'folio' => $folio ?: null, 'descripcion' => $descripcion, 'formas_pago' => $formaPago];
     }
 
     private function subirComprobante(array $file): array {

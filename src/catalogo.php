@@ -26,7 +26,13 @@ include "vistas/general/header.php";
                         </div>
                         <div class="col-md-4 text-end">
                             <a href="<?php echo BASE_URL; ?>catalogos" class="btn btn-secondary">Volver</a>
-                            <div class="btn btn-success" onclick="agregarCatalogo()">Agregar <?php echo $meta[1]; ?></div>
+                            <?php if ($tipo === 'formas_pago'): ?>
+                                <?php if ($controller_permiso->validarAcceso(2, CPERMISO::EDITAR_CATALOGOS->value)['estatus']): ?>
+                                    <button type="button" class="btn btn-primary" id="configurar-formas-pago">Configurar formas de pago</button>
+                                <?php endif; ?>
+                            <?php else: ?>
+                                <div class="btn btn-success" onclick="agregarCatalogo()">Agregar <?php echo $meta[1]; ?></div>
+                            <?php endif; ?>
                         </div>
                     </div>
                     <div class="card">

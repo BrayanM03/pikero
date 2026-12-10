@@ -94,7 +94,69 @@ window.cancelarCatalogo = (id) => {
   });
 };
 
+async function configurarFormasPago() {
+  const endpoint = BASE_URL + 'api/catalogos.php?catalogo=formas_pago&tipo=';
+  const consultar = async (accion, opciones) => {
+    const respuesta = await fetch(endpoint + accion, opciones);
+    const resultado = await respuesta.json();
+    if (!respuesta.ok || !resultado.estatus) throw new Error(resultado.mensaje || 'No se pudo completar la operación');
+    return resultado;
+  };
+
+  let config;
+  try {
+    config = await consultar('configurar');
+  } catch (error) {
+    Swal.fire({ icon: 'error', title: 'No se pudo abrir la configuración', text: error.message });
+    return;
+  }
+
+  const lista = document.createElement('div');
+  lista.className = 'text-start';
+  for (const metodo of config.data) {
+    const fila = document.createElement('label');
+    fila.className = 'd-flex align-items-center gap-2 py-2 border-bottom';
+    const casilla = document.createElement('input');
+    casilla.type = 'checkbox';
+    casilla.className = 'form-check-input mt-0';
+    casilla.value = metodo.id;
+    casilla.checked = Number(metodo.habilitada) === 1;
+    fila.append(casilla, document.createTextNode(metodo.nombre));
+    lista.append(fila);
+  }
+
+  const resultado = await Swal.fire({
+    title: 'Formas de pago del negocio',
+    html: lista,
+    showCancelButton: true,
+    confirmButtonText: 'Guardar',
+    cancelButtonText: 'Cancelar',
+    showLoaderOnConfirm: true,
+    allowOutsideClick: () => !Swal.isLoading(),
+    preConfirm: async () => {
+      const seleccion = Array.from(lista.querySelectorAll('input:checked'), item => Number(item.value));
+      try {
+        return await consultar('guardar_configuracion', {
+          method: 'POST',
+          body: new URLSearchParams({ csrf: config.csrf, seleccion: JSON.stringify(seleccion) }),
+        });
+      } catch (error) {
+        // SweetAlert2 interpreta HTML en el mensaje de validación.
+        const texto = document.createElement('span');
+        texto.textContent = error.message;
+        Swal.showValidationMessage(texto.innerHTML);
+        return false;
+      }
+    },
+  });
+  if (resultado.isConfirmed) {
+    Toast.fire({ icon: 'success', title: resultado.value.mensaje });
+    tabla.ajax.reload(null, false);
+  }
+}
+
 $(document).ready(function () {
+  document.getElementById('configurar-formas-pago')?.addEventListener('click', configurarFormasPago);
   const columns = [
     { data: 'id', title: '#' },
     { data: 'nombre', title: 'Nombre' }
@@ -108,7 +170,7 @@ $(document).ready(function () {
       ? '<span class="badge bg-success">Activo</span>'
       : '<span class="badge bg-secondary">Inactivo</span>'
   });
-  columns.push({
+  if (CATALOGO !== 'formas_pago') columns.push({
     data: null, title: 'Opciones', render: function (data, type, row) {
       return `
         <div class="btn btn-primary btn-sm" onclick="editarCatalogo(${row.id})"><i class="fa-solid fa-pen-to-square"></i></div>

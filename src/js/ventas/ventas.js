@@ -581,7 +581,7 @@ $(document).ready(function () {
         name: "forma_pago",
         label: "Forma de pago",
         type: "select",
-        endpoint: "api/catalogos.php?tipo=combo&catalogo=formas_pago",
+        endpoint: "api/catalogos.php?tipo=combo&catalogo=formas_pago&historico=1",
         liveSearch: true,
       },
       {

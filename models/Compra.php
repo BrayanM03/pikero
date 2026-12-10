@@ -4,6 +4,8 @@ require_once __DIR__ . '/../config/dates.php';
 require_once __DIR__ . '/../models/Datatable.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 
+require_once __DIR__ . '/FormaPago.php';
+
 class Compra extends Datatable {
     private Date $fecha;
     private ?int $id_ferreteria;
@@ -92,8 +94,8 @@ class Compra extends Datatable {
         if ($id_proveedor <= 0) {
             return ['estatus' => false, 'mensaje' => 'Selecciona un proveedor'];
         }
-        if ($id_forma_pago <= 0) {
-            return ['estatus' => false, 'mensaje' => 'Selecciona una forma de pago'];
+        if ($id_forma_pago <= 0 || !(new FormaPago($this->db, $this->id_ferreteria))->permite([$id_forma_pago])) {
+            return ['estatus' => false, 'mensaje' => 'Selecciona una forma de pago habilitada'];
         }
         if (empty($items)) {
             return ['estatus' => false, 'mensaje' => 'Agrega al menos un producto a la compra'];
