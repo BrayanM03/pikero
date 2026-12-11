@@ -114,8 +114,6 @@ class Gasto {
  
     public function registrar(array $data, ?array $file): array {
         $values = $this->validarDatos($data);
-        print_r($values);
-        die();
         if (!$values['estatus']) return $values;
         $comprobante = null;
         if ($file && ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
