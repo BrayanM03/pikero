@@ -85,6 +85,49 @@ function abrirModalAbono(idVenta, venta, formasPago) {
   });
 }
 
+// ---------- Vencimiento de ventas a crédito ----------
+const MESES_VENCIMIENTO = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+function formatearFechaVencimiento(fecha) {
+  const m = String(fecha || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return "";
+  return `${Number(m[3])} ${MESES_VENCIMIENTO[Number(m[2]) - 1]} ${m[1]}`;
+}
+
+// Texto relativo según los días que faltan (dias < 0: ya venció).
+function textoVencimientoRelativo(dias) {
+  const n = Math.abs(dias);
+  if (dias > 1) return { texto: `Se vence en ${dias} días`, clase: dias <= 3 ? "text-warning" : "text-muted" };
+  if (dias === 1) return { texto: "Mañana se vence", clase: "text-warning" };
+  if (dias === 0) return { texto: "Se vence hoy", clase: "text-danger" };
+  if (dias === -1) return { texto: "Venció ayer", clase: "text-danger" };
+  return { texto: `Venció hace ${n} días`, clase: "text-danger" };
+}
+
+// ¿Aplica mostrar el vencimiento? No en contado, sin plazo, cancelada o ya liquidada.
+function aplicaVencimiento(venta) {
+  return (
+    venta.tipo_venta === "credito" &&
+    !!venta.fecha_vencimiento &&
+    Number(venta.estatus) !== 0 &&
+    parseFloat(venta.saldo_pendiente) > 0
+  );
+}
+
+// Aviso relativo ("Se vence en 3 días", "Mañana se vence"...). Vacío si no aplica.
+function htmlAvisoVencimiento(venta, clasesExtra = "") {
+  if (!aplicaVencimiento(venta) || venta.dias_para_vencer === null || venta.dias_para_vencer === undefined) return "";
+  const rel = textoVencimientoRelativo(Number(venta.dias_para_vencer));
+  return `<small class="fw-semibold ${rel.clase} ${clasesExtra}">${rel.texto}</small>`;
+}
+
+// Fecha + aviso apilados, para la columna Estatus de la tabla.
+function htmlVencimiento(venta) {
+  if (!aplicaVencimiento(venta)) return "";
+  const fecha = escaparHtml(formatearFechaVencimiento(venta.fecha_vencimiento));
+  return `<small class="d-block text-muted">Vence: ${fecha}</small>${htmlAvisoVencimiento(venta, "d-block")}`;
+}
+
 function verDetalleVenta(id_venta) {
   $.get(
     BASE_URL + "api/ventas.php?tipo=detalle&id=" + id_venta,
@@ -150,6 +193,10 @@ function verDetalleVenta(id_venta) {
         <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Pagado</small><strong class="text-success">${formatearMoneda(venta.total_pagado)}</strong></div></div>
         <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Restante</small><strong class="${parseFloat(venta.saldo_pendiente) > 0 ? "text-danger" : "text-success"}">${formatearMoneda(venta.saldo_pendiente)}</strong></div></div>
       </div>
+      ${venta.fecha_vencimiento ? `<div class="row g-2 mb-3">
+        <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Plazo</small><strong>${escaparHtml(venta.plazo_etiqueta || "N/D")}</strong></div></div>
+        <div class="col-md-8"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Vencimiento</small><strong>${escaparHtml(formatearFechaVencimiento(venta.fecha_vencimiento))}</strong> ${htmlAvisoVencimiento(venta, "ms-2")}</div></div>
+      </div>` : ""}
       <div class="d-flex justify-content-between align-items-center mb-2"><h6 class="mb-0">Abonos</h6>${estadoCredito}</div>
       <div class="table-responsive mb-3" style="max-height: 190px; overflow:auto">
         <table class="table table-sm table-striped align-middle"><thead><tr><th>Fecha</th><th>Forma de pago</th><th>Usuario</th><th class="text-end">Monto</th><th>Nota</th></tr></thead><tbody>${abonosHtml}</tbody></table>
@@ -530,14 +577,11 @@ $(document).ready(function () {
       data: null,
       title: "Estatus",
       render: (d) => {
-        if(d.folio == 'TK-5208A9-161126'){
-          console.log("Estatus de venta:", d.estatus, estadosVenta);
-        }
         const estado = estadosVenta[d.estatus] ?? {
           texto: "Desconocido",
           clase: "text-secondary",
         };
-        return `<strong class="${estado.clase}">${estado.texto}</strong>`;
+        return `<strong class="${estado.clase}">${estado.texto}</strong>${htmlVencimiento(d)}`;
       },
     },
     {

@@ -3,6 +3,7 @@ require_once __DIR__ . '/../models/PuntoVenta.php';
 require_once __DIR__ . '/../models/Producto.php';
 require_once __DIR__ . '/../models/Cliente.php';
 require_once __DIR__ . '/../models/Catalogo.php';
+require_once __DIR__ . '/../models/PlazoCredito.php';
 require_once __DIR__ . '/../utils/Tenant.php';
 
 class PuntoVentaController {
@@ -46,7 +47,8 @@ class PuntoVentaController {
 
         $data = [
             'clientes' => $clientes['data'] ?? [],
-            'formas_pago' => $formasPagoDisponibles
+            'formas_pago' => $formasPagoDisponibles,
+            'plazos_credito' => (new PlazoCredito(new Database()))->combo()
         ];
 
         if ($tipo_resp === 1) {

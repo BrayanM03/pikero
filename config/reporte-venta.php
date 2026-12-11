@@ -120,6 +120,10 @@ class PDF_VentaReporte extends FPDF
             $this->Cell(63, 5, fpdf_utf8('Total: $' . number_format($this->venta['total'], 2)), 1, 0, 'C');
             $this->Cell(63, 5, fpdf_utf8('Pagado: $' . number_format($this->venta['total_pagado'], 2)), 1, 0, 'C');
             $this->Cell(64, 5, fpdf_utf8('Saldo: $' . number_format($this->venta['saldo_pendiente'], 2)), 1, 1, 'C');
+            if (!empty($this->venta['fecha_vencimiento'])) {
+                $this->Cell(95, 5, fpdf_utf8('Plazo: ' . ($this->venta['plazo_etiqueta'] ?? 'N/D')), 1, 0, 'C');
+                $this->Cell(95, 5, fpdf_utf8('Vence: ' . date('d/m/Y', strtotime($this->venta['fecha_vencimiento']))), 1, 1, 'C');
+            }
             $this->Ln(3);
         }
 

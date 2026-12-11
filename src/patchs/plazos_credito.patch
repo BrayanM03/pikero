@@ -1,0 +1,601 @@
+diff --git a/config/reporte-venta.php b/config/reporte-venta.php
+index 8af24fe..5b4785c 100644
+--- a/config/reporte-venta.php
++++ b/config/reporte-venta.php
+@@ -120,6 +120,10 @@ class PDF_VentaReporte extends FPDF
+             $this->Cell(63, 5, fpdf_utf8('Total: $' . number_format($this->venta['total'], 2)), 1, 0, 'C');
+             $this->Cell(63, 5, fpdf_utf8('Pagado: $' . number_format($this->venta['total_pagado'], 2)), 1, 0, 'C');
+             $this->Cell(64, 5, fpdf_utf8('Saldo: $' . number_format($this->venta['saldo_pendiente'], 2)), 1, 1, 'C');
++            if (!empty($this->venta['fecha_vencimiento'])) {
++                $this->Cell(95, 5, fpdf_utf8('Plazo: ' . ($this->venta['plazo_etiqueta'] ?? 'N/D')), 1, 0, 'C');
++                $this->Cell(95, 5, fpdf_utf8('Vence: ' . date('d/m/Y', strtotime($this->venta['fecha_vencimiento']))), 1, 1, 'C');
++            }
+             $this->Ln(3);
+         }
+ 
+diff --git a/controllers/PuntoVentaController.php b/controllers/PuntoVentaController.php
+index c6c3905..525bd6a 100644
+--- a/controllers/PuntoVentaController.php
++++ b/controllers/PuntoVentaController.php
+@@ -3,6 +3,7 @@ require_once __DIR__ . '/../models/PuntoVenta.php';
+ require_once __DIR__ . '/../models/Producto.php';
+ require_once __DIR__ . '/../models/Cliente.php';
+ require_once __DIR__ . '/../models/Catalogo.php';
++require_once __DIR__ . '/../models/PlazoCredito.php';
+ require_once __DIR__ . '/../utils/Tenant.php';
+ 
+ class PuntoVentaController {
+@@ -46,7 +47,8 @@ class PuntoVentaController {
+ 
+         $data = [
+             'clientes' => $clientes['data'] ?? [],
+-            'formas_pago' => $formasPagoDisponibles
++            'formas_pago' => $formasPagoDisponibles,
++            'plazos_credito' => (new PlazoCredito(new Database()))->combo()
+         ];
+ 
+         if ($tipo_resp === 1) {
+diff --git a/database/migracion_plazos_credito.sql b/database/migracion_plazos_credito.sql
+new file mode 100644
+index 0000000..d3cc781
+--- /dev/null
++++ b/database/migracion_plazos_credito.sql
+@@ -0,0 +1,33 @@
++-- Catálogo de plazos de crédito + vencimiento en ventas a crédito.
++-- Ejecutar primero sobre respaldo. El catálogo es idempotente; los ALTER de `ventas` fallan si ya existen las columnas (correrlos una sola vez).
++
++CREATE TABLE IF NOT EXISTS `plazos_credito` (
++  `id` INT(11) NOT NULL AUTO_INCREMENT,
++  `nombre` VARCHAR(60) NOT NULL,
++  `valor` INT(11) DEFAULT NULL,                       -- NULL en el plazo personalizado
++  `unidad` ENUM('dia','semana','mes') DEFAULT NULL,   -- NULL en el plazo personalizado
++  `es_personalizado` TINYINT(1) NOT NULL DEFAULT 0,
++  `orden` INT(11) NOT NULL DEFAULT 0,
++  `estatus` TINYINT(1) NOT NULL DEFAULT 1,
++  `fecha_registro` DATETIME DEFAULT CURRENT_TIMESTAMP,
++  PRIMARY KEY (`id`),
++  UNIQUE KEY `uk_plazo_nombre` (`nombre`)
++) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_general_ci;
++
++INSERT IGNORE INTO `plazos_credito` (`nombre`, `valor`, `unidad`, `es_personalizado`, `orden`) VALUES
++('1 día',        1,  'dia',    0, 1),
++('7 días',       7,  'dia',    0, 2),
++('1 semana',     1,  'semana', 0, 3),
++('15 días',      15, 'dia',    0, 4),
++('1 mes',        1,  'mes',    0, 5),
++('45 días',      45, 'dia',    0, 6),
++('Personalizado', NULL, NULL,  1, 7);
++
++-- La venta guarda una "foto" del plazo (valor + unidad) para que cambios futuros
++-- al catálogo no alteren ventas ya registradas.
++ALTER TABLE `ventas`
++  ADD COLUMN `id_plazo_credito` INT(11) DEFAULT NULL AFTER `tipo_venta`,
++  ADD COLUMN `plazo_valor` INT(11) DEFAULT NULL AFTER `id_plazo_credito`,
++  ADD COLUMN `plazo_unidad` ENUM('dia','semana','mes') DEFAULT NULL AFTER `plazo_valor`,
++  ADD COLUMN `fecha_vencimiento` DATE DEFAULT NULL AFTER `plazo_unidad`,
++  ADD INDEX `idx_ventas_vencimiento` (`tipo_venta`, `fecha_vencimiento`);
+diff --git a/models/PlazoCredito.php b/models/PlazoCredito.php
+new file mode 100644
+index 0000000..b1c9b1f
+--- /dev/null
++++ b/models/PlazoCredito.php
+@@ -0,0 +1,128 @@
++<?php
++
++class PlazoCredito
++{
++    private const UNIDADES = ['dia', 'semana', 'mes'];
++    public const MAX_DIAS_PERSONALIZADO = 365;
++
++    private Database $db;
++
++    public function __construct(Database $db)
++    {
++        $this->db = $db;
++    }
++
++    /** Plazos activos para el combo del POS. */
++    public function combo(): array
++    {
++        return $this->db->select(
++            'SELECT id, nombre, valor, unidad, es_personalizado
++             FROM plazos_credito WHERE estatus = 1 ORDER BY orden ASC, id ASC'
++        );
++    }
++
++    /**
++     * Resuelve el plazo elegido en el POS y calcula su vencimiento.
++     * Devuelve ['estatus'=>true, 'id_plazo','valor','unidad','fecha_vencimiento','etiqueta'].
++     */
++    public function resolver(int $idPlazo, $diasPersonalizados, string $fechaBase): array
++    {
++        $rows = $this->db->select(
++            'SELECT id, valor, unidad, es_personalizado FROM plazos_credito WHERE id = ? AND estatus = 1',
++            [$idPlazo]
++        );
++        if (empty($rows)) {
++            return ['estatus' => false, 'mensaje' => 'Selecciona un plazo de crédito válido'];
++        }
++        $plazo = $rows[0];
++
++        if ((int)$plazo['es_personalizado'] === 1) {
++            $dias = filter_var($diasPersonalizados, FILTER_VALIDATE_INT);
++            if ($dias === false || $dias < 1 || $dias > self::MAX_DIAS_PERSONALIZADO) {
++                return ['estatus' => false, 'mensaje' => 'El plazo personalizado debe ser de 1 a ' . self::MAX_DIAS_PERSONALIZADO . ' días'];
++            }
++            $valor = $dias;
++            $unidad = 'dia';
++        } else {
++            $valor = (int)$plazo['valor'];
++            $unidad = (string)$plazo['unidad'];
++        }
++
++        $vencimiento = self::calcularVencimiento($fechaBase, $valor, $unidad);
++        if ($vencimiento === null) {
++            return ['estatus' => false, 'mensaje' => 'No se pudo calcular la fecha de vencimiento'];
++        }
++
++        return [
++            'estatus' => true,
++            'id_plazo' => (int)$plazo['id'],
++            'valor' => $valor,
++            'unidad' => $unidad,
++            'fecha_vencimiento' => $vencimiento,
++            'etiqueta' => self::etiqueta($valor, $unidad),
++        ];
++    }
++
++    /** Fecha (Y-m-d) de vencimiento: día de la venta + plazo. Null si los datos no son válidos. */
++    public static function calcularVencimiento(string $fechaBase, int $valor, string $unidad): ?string
++    {
++        if ($valor < 1 || !in_array($unidad, self::UNIDADES, true)) {
++            return null;
++        }
++        try {
++            $base = (new DateTimeImmutable($fechaBase))->setTime(0, 0, 0);
++        } catch (Throwable $e) {
++            return null;
++        }
++        if ($unidad === 'mes') {
++            // Mismo día del mes destino; si no existe (31 ene + 1 mes) cae al último día (28 feb).
++            $dia = (int)$base->format('j');
++            $destino = $base->modify('first day of this month')->modify("+{$valor} month");
++            $dia = min($dia, (int)$destino->format('t'));
++            return $destino->setDate((int)$destino->format('Y'), (int)$destino->format('n'), $dia)->format('Y-m-d');
++        }
++        $dias = $unidad === 'semana' ? $valor * 7 : $valor;
++        return $base->modify("+{$dias} day")->format('Y-m-d');
++    }
++
++    public static function etiqueta(?int $valor, ?string $unidad): ?string
++    {
++        if (!$valor || !in_array($unidad, self::UNIDADES, true)) {
++            return null;
++        }
++        $nombres = [
++            'dia' => ['día', 'días'],
++            'semana' => ['semana', 'semanas'],
++            'mes' => ['mes', 'meses'],
++        ][$unidad];
++        return $valor . ' ' . ($valor === 1 ? $nombres[0] : $nombres[1]);
++    }
++
++    /** Días que faltan para vencer (negativo = ya venció). Usa la zona horaria de la app. */
++    public static function diasParaVencer(?string $fechaVencimiento): ?int
++    {
++        if (empty($fechaVencimiento)) {
++            return null;
++        }
++        try {
++            $hoy = new DateTimeImmutable('today');
++            $vence = (new DateTimeImmutable($fechaVencimiento))->setTime(0, 0, 0);
++        } catch (Throwable $e) {
++            return null;
++        }
++        return (int)$hoy->diff($vence)->format('%r%a');
++    }
++
++    /** Agrega plazo_etiqueta y dias_para_vencer a una fila de venta. */
++    public static function decorarVenta(array $venta): array
++    {
++        $venta['plazo_etiqueta'] = self::etiqueta(
++            isset($venta['plazo_valor']) ? (int)$venta['plazo_valor'] : null,
++            $venta['plazo_unidad'] ?? null
++        );
++        $venta['dias_para_vencer'] = ($venta['tipo_venta'] ?? '') === 'credito'
++            ? self::diasParaVencer($venta['fecha_vencimiento'] ?? null)
++            : null;
++        return $venta;
++    }
++}
+diff --git a/models/PuntoVenta.php b/models/PuntoVenta.php
+index c4af5b2..8ccc59e 100644
+--- a/models/PuntoVenta.php
++++ b/models/PuntoVenta.php
+@@ -6,6 +6,7 @@ require_once __DIR__ . '/../utils/Tenant.php';
+ require_once __DIR__ . '/../utils/UnidadManejo.php';
+ 
+ require_once __DIR__ . '/FormaPago.php';
++require_once __DIR__ . '/PlazoCredito.php';
+ 
+ class PuntoVenta
+ {
+@@ -67,6 +68,14 @@ class PuntoVenta
+             if ($abono_inicial < 0) {
+                 return ['estatus' => false, 'mensaje' => 'El abono inicial no puede ser negativo'];
+             }
++            $resPlazo = (new PlazoCredito($this->db))->resolver(
++                (int)($datosVenta['id_plazo_credito'] ?? 0),
++                $datosVenta['plazo_dias_personalizado'] ?? null,
++                $fecha_venta
++            );
++            if (!$resPlazo['estatus']) {
++                return $resPlazo;
++            }
+         }
+ 
+         $subtotal = 0.0;
+@@ -423,6 +432,10 @@ class PuntoVenta
+                 'costo' => $costo_total_venta,
+                 'utilidad' => $utilidad_total,
+                 'tipo_venta' => $tipo_venta,
++                'id_plazo_credito' => $resPlazo['id_plazo'] ?? null,
++                'plazo_valor' => $resPlazo['valor'] ?? null,
++                'plazo_unidad' => $resPlazo['unidad'] ?? null,
++                'fecha_vencimiento' => $resPlazo['fecha_vencimiento'] ?? null,
+                 'estatus' => $estatus_venta,
+                 'fecha_registro' => $fecha_venta
+             ]);
+@@ -538,6 +551,8 @@ class PuntoVenta
+                 'tipo_venta' => $tipo_venta,
+                 'abono_inicial' => $abono_inicial,
+                 'saldo' => $total - $abono_inicial,
++                'plazo_etiqueta' => $resPlazo['etiqueta'] ?? null,
++                'fecha_vencimiento' => $resPlazo['fecha_vencimiento'] ?? null,
+                 'items' => $itemsValidados,
+                 'pagos' => $pagos,
+                 'tipo_reporte' => $this->tipo_reporte
+diff --git a/models/Venta.php b/models/Venta.php
+index 1042937..12b5334 100644
+--- a/models/Venta.php
++++ b/models/Venta.php
+@@ -11,6 +11,7 @@ require_once __DIR__ . '/../services/CfdiConceptEditor.php';
+ use App\Services\CfdiConceptEditor; // Ajusta el namespace según corresponda a tu estructura
+ 
+ require_once __DIR__ . '/FormaPago.php';
++require_once __DIR__ . '/PlazoCredito.php';
+ 
+ class Venta extends Datatable
+ {
+@@ -63,7 +64,7 @@ class Venta extends Datatable
+         $length = (int)$length;
+         $sql .= " ORDER BY {$orderColumn} {$orderDir} LIMIT {$start}, {$length}";
+ 
+-        return $this->db->select($sql, $params);
++        return array_map([PlazoCredito::class, 'decorarVenta'], $this->db->select($sql, $params));
+     }
+ 
+     public function contar($id_filtro): int
+@@ -229,6 +230,7 @@ class Venta extends Datatable
+         }
+         $venta[0]['total_pagado'] = round($total_pagado, 2);
+         $venta[0]['saldo_pendiente'] = max(0, round((float)$venta[0]['total'] - $total_pagado, 2));
++        $venta[0] = PlazoCredito::decorarVenta($venta[0]);
+ 
+         $formas_pago = (new FormaPago($this->db, $this->id_ferreteria))->opciones();
+ 
+@@ -450,7 +452,20 @@ class Venta extends Datatable
+         if (!$this->fecha->esFechaValida($nueva_fecha)) return ['estatus' => false, 'mensaje' => 'La nueva fecha no tiene un formato válido'];
+ 
+         try {
+-            $this->db->update('ventas', ['fecha_registro' => $nueva_fecha], 'id = ?', [$id_venta]);
++            $cambios = ['fecha_registro' => $nueva_fecha];
++            // El plazo cuenta desde la fecha de la venta: si cambia, el vencimiento se recalcula.
++            $plazo = $this->db->select(
++                "SELECT plazo_valor, plazo_unidad FROM ventas WHERE id = ? AND tipo_venta = 'credito' AND plazo_valor IS NOT NULL",
++                [$id_venta]
++            );
++            if (!empty($plazo)) {
++                $cambios['fecha_vencimiento'] = PlazoCredito::calcularVencimiento(
++                    $nueva_fecha,
++                    (int)$plazo[0]['plazo_valor'],
++                    (string)$plazo[0]['plazo_unidad']
++                );
++            }
++            $this->db->update('ventas', $cambios, 'id = ?', [$id_venta]);
+             return ['estatus' => true, 'mensaje' => 'Fecha de venta actualizada correctamente'];
+         } catch (Throwable $exception) {
+             return ['estatus' => false, 'mensaje' => 'No se pudo actualizar la fecha de venta'];
+diff --git a/src/js/punto_venta/punto_venta.js b/src/js/punto_venta/punto_venta.js
+index 188b8da..d07fa39 100644
+--- a/src/js/punto_venta/punto_venta.js
++++ b/src/js/punto_venta/punto_venta.js
+@@ -6,6 +6,7 @@ import { formatearMoneda } from "../utils/ui.js";
+ let carrito = [];
+ let clientes = [];
+ let formasPago = [];
++let plazosCredito = [];
+ let searchTimeout = null;
+ let pagosCache = {}; // montos y referencias capturados por forma de pago
+ 
+@@ -71,6 +72,54 @@ function resumenDescuentos() {
+   };
+ }
+ 
++// ---------- Plazo de crédito ----------
++const MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
++
++function fechaBaseVenta() {
++  const m = String(document.getElementById('pos-fecha')?.value || '').match(/(\d{4})-(\d{2})-(\d{2})/);
++  const hoy = new Date();
++  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
++}
++
++function formatearFechaCorta(fecha) {
++  return `${fecha.getDate()} ${MESES_CORTOS[fecha.getMonth()]} ${fecha.getFullYear()}`;
++}
++
++// Devuelve { id, personalizado, valor, unidad, etiqueta } o null si falta elegir/capturar el plazo.
++function plazoSeleccionado() {
++  const id = Number($('#pos-plazo-credito').val());
++  const plazo = plazosCredito.find((p) => Number(p.id) === id);
++  if (!plazo) return null;
++  const personalizado = Number(plazo.es_personalizado) === 1;
++  if (personalizado) {
++    const dias = parseInt($('#pos-plazo-dias').val(), 10);
++    if (!Number.isInteger(dias) || dias < 1 || dias > 365) return null;
++    return { id, personalizado, valor: dias, unidad: 'dia', etiqueta: `${dias} ${dias === 1 ? 'día' : 'días'}` };
++  }
++  return { id, personalizado, valor: Number(plazo.valor), unidad: plazo.unidad, etiqueta: plazo.nombre };
++}
++
++function vencimientoDePlazo(plazo) {
++  const base = fechaBaseVenta();
++  const d = new Date(base);
++  if (plazo.unidad === 'mes') {
++    // Mismo día del mes destino; si no existe (31 ene + 1 mes) cae al último día (28 feb).
++    const dia = d.getDate();
++    d.setDate(1);
++    d.setMonth(d.getMonth() + plazo.valor);
++    d.setDate(Math.min(dia, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
++  } else d.setDate(d.getDate() + plazo.valor * (plazo.unidad === 'semana' ? 7 : 1));
++  return d;
++}
++
++function actualizarVistaPlazo() {
++  const id = Number($('#pos-plazo-credito').val());
++  const elegido = plazosCredito.find((p) => Number(p.id) === id);
++  $('#bloque-plazo-personalizado').toggleClass('d-none', !(elegido && Number(elegido.es_personalizado) === 1));
++  const plazo = plazoSeleccionado();
++  $('#pos-plazo-vencimiento').text(plazo ? `Vence el ${formatearFechaCorta(vencimientoDePlazo(plazo))}` : '');
++}
++
+ function obtenerTotalCarrito() {
+   return resumenDescuentos().total;
+ }
+@@ -94,6 +143,11 @@ function cargarCatalogos() {
+     if (!resp.estatus) return;
+     clientes = resp.data.clientes || [];
+     formasPago = resp.data.formas_pago || [];
++    plazosCredito = resp.data.plazos_credito || [];
++
++    const selectPlazo = document.getElementById('pos-plazo-credito');
++    selectPlazo.innerHTML = '<option value="">Selecciona un plazo…</option>' +
++      plazosCredito.map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('');
+ 
+     const selectCli = document.getElementById('pos-cliente');
+     selectCli.innerHTML = '';
+@@ -527,6 +581,12 @@ function procesarCobro() {
+     Toast.fire({ icon: 'warning', title: 'Selecciona un cliente registrado para vender a crédito' });
+     return;
+   }
++  const plazo = tipo_venta === 'credito' ? plazoSeleccionado() : null;
++  if (tipo_venta === 'credito' && !plazo) {
++    Toast.fire({ icon: 'warning', title: 'Selecciona el plazo de pago (si es personalizado, captura de 1 a 365 días)' });
++    return;
++  }
++  const fechaVencimiento = plazo ? vencimientoDePlazo(plazo) : null;
+   if (abono_inicial < 0 || abono_inicial > total) {
+     Toast.fire({ icon: 'warning', title: 'El abono inicial debe estar entre cero y el total de la venta' });
+     return;
+@@ -597,6 +657,8 @@ function procesarCobro() {
+     tipo_venta,
+     abono_inicial,
+     fecha_venta,
++    id_plazo_credito: plazo ? plazo.id : null,
++    plazo_dias_personalizado: plazo && plazo.personalizado ? plazo.valor : null,
+     items: carrito.map(it => ({ id: it.id, cantidad: it.cantidad, descuento: it.descuento || 0 })),
+     descuento_general: resumen.descuento_general,
+     pagos: pagos.map(({ id_forma_pago, monto, referencia }) => ({ id_forma_pago, monto, referencia }))
+@@ -612,6 +674,7 @@ function procesarCobro() {
+           <div><small class="d-block text-muted">Fecha de venta</small><strong>${esc(fecha_venta || 'Al registrar la venta')}</strong></div>
+           <span class="badge ${esCredito ? 'bg-warning text-dark' : 'bg-success'}">${esCredito ? 'Crédito' : 'Contado'}</span>
+         </div>
++        ${esCredito && plazo ? `<div class="mb-3"><small class="d-block text-muted">Plazo de pago</small><strong>${esc(plazo.etiqueta)}</strong> · vence el <strong>${esc(formatearFechaCorta(fechaVencimiento))}</strong></div>` : ''}
+ 
+         <h3 class="h6 mb-2">Productos</h3>
+         <div class="table-responsive mb-3" style="max-height: 38vh; overflow: auto" tabindex="0" role="region" aria-label="Productos de la venta">
+@@ -697,6 +760,7 @@ function procesarCobro() {
+               <div>Folio: <strong>${resp.folio}</strong></div>
+               <div>Cliente: ${clienteNombre}</div>
+               <div>Tipo de venta: ${tipo_venta === 'credito' ? 'Crédito' : 'Contado'}</div>
++              ${tipo_venta === 'credito' && resp.fecha_vencimiento ? `<div>Plazo: ${esc(resp.plazo_etiqueta || '')}</div><div>Vence: <strong>${esc(formatearFechaCorta(new Date(resp.fecha_vencimiento + 'T00:00:00')))}</strong></div>` : ''}
+               <div>Forma de pago:</div>
+               ${desgloseTicket}
+               <hr class="my-1">
+@@ -742,6 +806,9 @@ function procesarCobro() {
+           $('#pos-descuento-general').val('0');
+           document.getElementById('pos-pago-con').value = '';
+           limpiarPagosCapturados();
++          $('#pos-plazo-credito').val('');
++          $('#pos-plazo-dias').val('');
++          actualizarVistaPlazo();
+           renderCarrito();
+         });
+       },
+@@ -809,6 +876,8 @@ $(document).ready(function () {
+   document.getElementById('pos-tipo-venta').addEventListener('change', function() {
+     const esCredito = this.value === 'credito';
+     document.getElementById('bloque-abono-inicial').classList.toggle('d-none', !esCredito);
++    document.getElementById('bloque-plazo-credito').classList.toggle('d-none', !esCredito);
++    actualizarVistaPlazo();
+     actualizarVisibilidadEfectivo();
+     if (esCredito && $('#pos-cliente option:selected').data('publico') === 1) {
+       $('#pos-cliente').val(clientes.find((cliente) => Number(cliente.es_publico) !== 1)?.id || '');
+@@ -816,6 +885,9 @@ $(document).ready(function () {
+     actualizarTotales();
+   });
+   document.getElementById('pos-abono-inicial').addEventListener('input', actualizarTotales);
++  document.getElementById('pos-plazo-credito').addEventListener('change', actualizarVistaPlazo);
++  document.getElementById('pos-plazo-dias').addEventListener('input', actualizarVistaPlazo);
++  document.getElementById('pos-fecha').addEventListener('change', actualizarVistaPlazo);
+   document.getElementById('btn-cobrar-pos').addEventListener('click', procesarCobro);
+   document.getElementById('btn-vaciar-carrito').addEventListener('click', function () {
+     if (carrito.length === 0) return;
+diff --git a/src/js/ventas/ventas.js b/src/js/ventas/ventas.js
+index 1b26f74..46c18af 100644
+--- a/src/js/ventas/ventas.js
++++ b/src/js/ventas/ventas.js
+@@ -85,6 +85,49 @@ function abrirModalAbono(idVenta, venta, formasPago) {
+   });
+ }
+ 
++// ---------- Vencimiento de ventas a crédito ----------
++const MESES_VENCIMIENTO = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
++
++function formatearFechaVencimiento(fecha) {
++  const m = String(fecha || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
++  if (!m) return "";
++  return `${Number(m[3])} ${MESES_VENCIMIENTO[Number(m[2]) - 1]} ${m[1]}`;
++}
++
++// Texto relativo según los días que faltan (dias < 0: ya venció).
++function textoVencimientoRelativo(dias) {
++  const n = Math.abs(dias);
++  if (dias > 1) return { texto: `Se vence en ${dias} días`, clase: dias <= 3 ? "text-warning" : "text-muted" };
++  if (dias === 1) return { texto: "Mañana se vence", clase: "text-warning" };
++  if (dias === 0) return { texto: "Se vence hoy", clase: "text-danger" };
++  if (dias === -1) return { texto: "Venció ayer", clase: "text-danger" };
++  return { texto: `Venció hace ${n} días`, clase: "text-danger" };
++}
++
++// ¿Aplica mostrar el vencimiento? No en contado, sin plazo, cancelada o ya liquidada.
++function aplicaVencimiento(venta) {
++  return (
++    venta.tipo_venta === "credito" &&
++    !!venta.fecha_vencimiento &&
++    Number(venta.estatus) !== 0 &&
++    parseFloat(venta.saldo_pendiente) > 0
++  );
++}
++
++// Aviso relativo ("Se vence en 3 días", "Mañana se vence"...). Vacío si no aplica.
++function htmlAvisoVencimiento(venta, clasesExtra = "") {
++  if (!aplicaVencimiento(venta) || venta.dias_para_vencer === null || venta.dias_para_vencer === undefined) return "";
++  const rel = textoVencimientoRelativo(Number(venta.dias_para_vencer));
++  return `<small class="fw-semibold ${rel.clase} ${clasesExtra}">${rel.texto}</small>`;
++}
++
++// Fecha + aviso apilados, para la columna Estatus de la tabla.
++function htmlVencimiento(venta) {
++  if (!aplicaVencimiento(venta)) return "";
++  const fecha = escaparHtml(formatearFechaVencimiento(venta.fecha_vencimiento));
++  return `<small class="d-block text-muted">Vence: ${fecha}</small>${htmlAvisoVencimiento(venta, "d-block")}`;
++}
++
+ function verDetalleVenta(id_venta) {
+   $.get(
+     BASE_URL + "api/ventas.php?tipo=detalle&id=" + id_venta,
+@@ -150,6 +193,10 @@ function verDetalleVenta(id_venta) {
+         <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Pagado</small><strong class="text-success">${formatearMoneda(venta.total_pagado)}</strong></div></div>
+         <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Restante</small><strong class="${parseFloat(venta.saldo_pendiente) > 0 ? "text-danger" : "text-success"}">${formatearMoneda(venta.saldo_pendiente)}</strong></div></div>
+       </div>
++      ${venta.fecha_vencimiento ? `<div class="row g-2 mb-3">
++        <div class="col-md-4"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Plazo</small><strong>${escaparHtml(venta.plazo_etiqueta || "N/D")}</strong></div></div>
++        <div class="col-md-8"><div class="border rounded p-2 h-100"><small class="text-muted d-block">Vencimiento</small><strong>${escaparHtml(formatearFechaVencimiento(venta.fecha_vencimiento))}</strong> ${htmlAvisoVencimiento(venta, "ms-2")}</div></div>
++      </div>` : ""}
+       <div class="d-flex justify-content-between align-items-center mb-2"><h6 class="mb-0">Abonos</h6>${estadoCredito}</div>
+       <div class="table-responsive mb-3" style="max-height: 190px; overflow:auto">
+         <table class="table table-sm table-striped align-middle"><thead><tr><th>Fecha</th><th>Forma de pago</th><th>Usuario</th><th class="text-end">Monto</th><th>Nota</th></tr></thead><tbody>${abonosHtml}</tbody></table>
+@@ -530,14 +577,11 @@ $(document).ready(function () {
+       data: null,
+       title: "Estatus",
+       render: (d) => {
+-        if(d.folio == 'TK-5208A9-161126'){
+-          console.log("Estatus de venta:", d.estatus, estadosVenta);
+-        }
+         const estado = estadosVenta[d.estatus] ?? {
+           texto: "Desconocido",
+           clase: "text-secondary",
+         };
+-        return `<strong class="${estado.clase}">${estado.texto}</strong>`;
++        return `<strong class="${estado.clase}">${estado.texto}</strong>${htmlVencimiento(d)}`;
+       },
+     },
+     {
+diff --git a/src/punto_venta.php b/src/punto_venta.php
+index fe76709..2a2899a 100644
+--- a/src/punto_venta.php
++++ b/src/punto_venta.php
+@@ -110,6 +110,18 @@ include "vistas/general/header.php";
+                                         <small class="text-muted">Puede dejarse en cero y cobrarse después desde el historial.</small>
+                                     </div>
+ 
++                                    <div class="mb-3 d-none" id="bloque-plazo-credito">
++                                        <label class="form-label fw-bold" for="pos-plazo-credito">Plazo de pago</label>
++                                        <select id="pos-plazo-credito" class="form-select"></select>
++                                        <div class="mt-2 d-none" id="bloque-plazo-personalizado">
++                                            <div class="input-group">
++                                                <input type="number" min="1" max="365" step="1" id="pos-plazo-dias" class="form-control" placeholder="Número de días">
++                                                <span class="input-group-text">días</span>
++                                            </div>
++                                        </div>
++                                        <small class="text-muted d-block mt-1" id="pos-plazo-vencimiento"></small>
++                                    </div>
++
+                                     <div class="p-3 bg-light rounded-3 mb-3 border">
+                                         <div class="d-flex justify-content-between mb-2">
+                                             <span class="text-muted">Artículos:</span>
+diff --git a/utils/ReportService.php b/utils/ReportService.php
+index 14c7a1f..30bd7a8 100644
+--- a/utils/ReportService.php
++++ b/utils/ReportService.php
+@@ -4,6 +4,7 @@ require_once __DIR__ . '/Tenant.php';
+ require_once __DIR__ . '/ReportDateRange.php';
+ 
+ require_once __DIR__ . '/UnidadManejo.php';
++require_once __DIR__ . '/../models/PlazoCredito.php';
+ 
+ class ReportService {
+     private Database $db;
+@@ -25,7 +26,7 @@ class ReportService {
+             'default' => 'c.fecha_registro'
+         ],
+         'ventas' => [
+-            'select' => "v.id, v.folio, v.fecha_registro, COALESCE(c.nombre, 'Público en general') AS cliente, v.factura_metodo_pago, fp.nombre AS forma_pago, v.tipo_venta, v.total, CASE WHEN v.tipo_venta = 'credito' THEN GREATEST(v.total - COALESCE((SELECT SUM(a.monto) FROM abonos_venta a WHERE a.id_venta = v.id), 0), 0) ELSE 0 END AS saldo_pendiente, v.estatus_factura, v.estatus, CONCAT(u.nombre, ' ', u.apellido) AS cajero",
++            'select' => "v.id, v.folio, v.fecha_registro, COALESCE(c.nombre, 'Público en general') AS cliente, v.factura_metodo_pago, fp.nombre AS forma_pago, v.tipo_venta, v.plazo_valor, v.plazo_unidad, v.fecha_vencimiento, v.total, CASE WHEN v.tipo_venta = 'credito' THEN GREATEST(v.total - COALESCE((SELECT SUM(a.monto) FROM abonos_venta a WHERE a.id_venta = v.id), 0), 0) ELSE 0 END AS saldo_pendiente, v.estatus_factura, v.estatus, CONCAT(u.nombre, ' ', u.apellido) AS cajero",
+             'from' => 'ventas v LEFT JOIN clientes c ON c.id = v.id_cliente LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal LEFT JOIN usuarios u ON u.id = v.id_usuario',
+             'scope' => 'v.id_ferreteria = :ferreteria AND v.id_sucursal = :sucursal', 'date' => 'v.fecha_registro',
+             'search' => ['v.folio', 'c.nombre', 'fp.nombre', 'u.nombre', 'u.apellido'],
+@@ -34,8 +35,8 @@ class ReportService {
+                 'forma_pago' => ['', 'forma_venta'], 'tipo_venta' => ['v.tipo_venta =', 'equal'],
+                 'estatus_factura' => ['v.estatus_factura =', 'equal'], 'estatus' => ['v.estatus =', 'equal']
+             ],
+-            'columns' => ['id' => 'ID', 'folio' => 'Folio', 'fecha_registro' => 'Fecha', 'cliente' => 'Cliente', 'forma_pago' => 'Forma de pago', 'tipo_venta' => 'Tipo de venta', 'total' => 'Total', 'saldo_pendiente' => 'Saldo pendiente', 'estatus_factura' => 'Factura', 'estatus' => 'Estatus', 'cajero' => 'Atendió'],
+-            'sort' => ['id' => 'v.id', 'folio' => 'v.folio', 'fecha_registro' => 'v.fecha_registro', 'cliente' => 'c.nombre', 'forma_pago' => 'fp.nombre', 'tipo_venta' => 'v.tipo_venta', 'total' => 'v.total', 'saldo_pendiente' => 'saldo_pendiente', 'estatus_factura' => 'v.estatus_factura', 'estatus' => 'v.estatus', 'cajero' => 'u.nombre'],
++            'columns' => ['id' => 'ID', 'folio' => 'Folio', 'fecha_registro' => 'Fecha', 'cliente' => 'Cliente', 'forma_pago' => 'Forma de pago', 'tipo_venta' => 'Tipo de venta', 'fecha_vencimiento' => 'Vencimiento', 'total' => 'Total', 'saldo_pendiente' => 'Saldo pendiente', 'estatus_factura' => 'Factura', 'estatus' => 'Estatus', 'cajero' => 'Atendió'],
++            'sort' => ['id' => 'v.id', 'folio' => 'v.folio', 'fecha_registro' => 'v.fecha_registro', 'cliente' => 'c.nombre', 'forma_pago' => 'fp.nombre', 'tipo_venta' => 'v.tipo_venta', 'fecha_vencimiento' => 'v.fecha_vencimiento', 'total' => 'v.total', 'saldo_pendiente' => 'saldo_pendiente', 'estatus_factura' => 'v.estatus_factura', 'estatus' => 'v.estatus', 'cajero' => 'u.nombre'],
+             'default' => 'v.fecha_registro'
+         ],
+         'compras' => [
+@@ -142,6 +143,10 @@ class ReportService {
+             }
+             unset($row);
+         }
++        if ($module === 'ventas') {
++            // Plazo legible y días para vencer (con la zona horaria de la app, no la de MySQL).
++            $rows = array_map([PlazoCredito::class, 'decorarVenta'], $rows);
++        }
+         return ['draw' => (int)($request['draw'] ?? 1), 'recordsTotal' => $total, 'recordsFiltered' => $filtered, 'data' => $rows];
+     }
+ 

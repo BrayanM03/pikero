@@ -6,6 +6,7 @@ import { formatearMoneda } from "../utils/ui.js";
 let carrito = [];
 let clientes = [];
 let formasPago = [];
+let plazosCredito = [];
 let searchTimeout = null;
 let pagosCache = {}; // montos y referencias capturados por forma de pago
 
@@ -71,6 +72,54 @@ function resumenDescuentos() {
   };
 }
 
+// ---------- Plazo de crédito ----------
+const MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+function fechaBaseVenta() {
+  const m = String(document.getElementById('pos-fecha')?.value || '').match(/(\d{4})-(\d{2})-(\d{2})/);
+  const hoy = new Date();
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+}
+
+function formatearFechaCorta(fecha) {
+  return `${fecha.getDate()} ${MESES_CORTOS[fecha.getMonth()]} ${fecha.getFullYear()}`;
+}
+
+// Devuelve { id, personalizado, valor, unidad, etiqueta } o null si falta elegir/capturar el plazo.
+function plazoSeleccionado() {
+  const id = Number($('#pos-plazo-credito').val());
+  const plazo = plazosCredito.find((p) => Number(p.id) === id);
+  if (!plazo) return null;
+  const personalizado = Number(plazo.es_personalizado) === 1;
+  if (personalizado) {
+    const dias = parseInt($('#pos-plazo-dias').val(), 10);
+    if (!Number.isInteger(dias) || dias < 1 || dias > 365) return null;
+    return { id, personalizado, valor: dias, unidad: 'dia', etiqueta: `${dias} ${dias === 1 ? 'día' : 'días'}` };
+  }
+  return { id, personalizado, valor: Number(plazo.valor), unidad: plazo.unidad, etiqueta: plazo.nombre };
+}
+
+function vencimientoDePlazo(plazo) {
+  const base = fechaBaseVenta();
+  const d = new Date(base);
+  if (plazo.unidad === 'mes') {
+    // Mismo día del mes destino; si no existe (31 ene + 1 mes) cae al último día (28 feb).
+    const dia = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + plazo.valor);
+    d.setDate(Math.min(dia, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
+  } else d.setDate(d.getDate() + plazo.valor * (plazo.unidad === 'semana' ? 7 : 1));
+  return d;
+}
+
+function actualizarVistaPlazo() {
+  const id = Number($('#pos-plazo-credito').val());
+  const elegido = plazosCredito.find((p) => Number(p.id) === id);
+  $('#bloque-plazo-personalizado').toggleClass('d-none', !(elegido && Number(elegido.es_personalizado) === 1));
+  const plazo = plazoSeleccionado();
+  $('#pos-plazo-vencimiento').text(plazo ? `Vence el ${formatearFechaCorta(vencimientoDePlazo(plazo))}` : '');
+}
+
 function obtenerTotalCarrito() {
   return resumenDescuentos().total;
 }
@@ -94,6 +143,11 @@ function cargarCatalogos() {
     if (!resp.estatus) return;
     clientes = resp.data.clientes || [];
     formasPago = resp.data.formas_pago || [];
+    plazosCredito = resp.data.plazos_credito || [];
+
+    const selectPlazo = document.getElementById('pos-plazo-credito');
+    selectPlazo.innerHTML = '<option value="">Selecciona un plazo…</option>' +
+      plazosCredito.map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('');
 
     const selectCli = document.getElementById('pos-cliente');
     selectCli.innerHTML = '';
@@ -527,6 +581,12 @@ function procesarCobro() {
     Toast.fire({ icon: 'warning', title: 'Selecciona un cliente registrado para vender a crédito' });
     return;
   }
+  const plazo = tipo_venta === 'credito' ? plazoSeleccionado() : null;
+  if (tipo_venta === 'credito' && !plazo) {
+    Toast.fire({ icon: 'warning', title: 'Selecciona el plazo de pago (si es personalizado, captura de 1 a 365 días)' });
+    return;
+  }
+  const fechaVencimiento = plazo ? vencimientoDePlazo(plazo) : null;
   if (abono_inicial < 0 || abono_inicial > total) {
     Toast.fire({ icon: 'warning', title: 'El abono inicial debe estar entre cero y el total de la venta' });
     return;
@@ -597,6 +657,8 @@ function procesarCobro() {
     tipo_venta,
     abono_inicial,
     fecha_venta,
+    id_plazo_credito: plazo ? plazo.id : null,
+    plazo_dias_personalizado: plazo && plazo.personalizado ? plazo.valor : null,
     items: carrito.map(it => ({ id: it.id, cantidad: it.cantidad, descuento: it.descuento || 0 })),
     descuento_general: resumen.descuento_general,
     pagos: pagos.map(({ id_forma_pago, monto, referencia }) => ({ id_forma_pago, monto, referencia }))
@@ -612,6 +674,7 @@ function procesarCobro() {
           <div><small class="d-block text-muted">Fecha de venta</small><strong>${esc(fecha_venta || 'Al registrar la venta')}</strong></div>
           <span class="badge ${esCredito ? 'bg-warning text-dark' : 'bg-success'}">${esCredito ? 'Crédito' : 'Contado'}</span>
         </div>
+        ${esCredito && plazo ? `<div class="mb-3"><small class="d-block text-muted">Plazo de pago</small><strong>${esc(plazo.etiqueta)}</strong> · vence el <strong>${esc(formatearFechaCorta(fechaVencimiento))}</strong></div>` : ''}
 
         <h3 class="h6 mb-2">Productos</h3>
         <div class="table-responsive mb-3" style="max-height: 38vh; overflow: auto" tabindex="0" role="region" aria-label="Productos de la venta">
@@ -697,6 +760,7 @@ function procesarCobro() {
               <div>Folio: <strong>${resp.folio}</strong></div>
               <div>Cliente: ${clienteNombre}</div>
               <div>Tipo de venta: ${tipo_venta === 'credito' ? 'Crédito' : 'Contado'}</div>
+              ${tipo_venta === 'credito' && resp.fecha_vencimiento ? `<div>Plazo: ${esc(resp.plazo_etiqueta || '')}</div><div>Vence: <strong>${esc(formatearFechaCorta(new Date(resp.fecha_vencimiento + 'T00:00:00')))}</strong></div>` : ''}
               <div>Forma de pago:</div>
               ${desgloseTicket}
               <hr class="my-1">
@@ -742,6 +806,9 @@ function procesarCobro() {
           $('#pos-descuento-general').val('0');
           document.getElementById('pos-pago-con').value = '';
           limpiarPagosCapturados();
+          $('#pos-plazo-credito').val('');
+          $('#pos-plazo-dias').val('');
+          actualizarVistaPlazo();
           renderCarrito();
         });
       },
@@ -809,6 +876,8 @@ $(document).ready(function () {
   document.getElementById('pos-tipo-venta').addEventListener('change', function() {
     const esCredito = this.value === 'credito';
     document.getElementById('bloque-abono-inicial').classList.toggle('d-none', !esCredito);
+    document.getElementById('bloque-plazo-credito').classList.toggle('d-none', !esCredito);
+    actualizarVistaPlazo();
     actualizarVisibilidadEfectivo();
     if (esCredito && $('#pos-cliente option:selected').data('publico') === 1) {
       $('#pos-cliente').val(clientes.find((cliente) => Number(cliente.es_publico) !== 1)?.id || '');
@@ -816,6 +885,9 @@ $(document).ready(function () {
     actualizarTotales();
   });
   document.getElementById('pos-abono-inicial').addEventListener('input', actualizarTotales);
+  document.getElementById('pos-plazo-credito').addEventListener('change', actualizarVistaPlazo);
+  document.getElementById('pos-plazo-dias').addEventListener('input', actualizarVistaPlazo);
+  document.getElementById('pos-fecha').addEventListener('change', actualizarVistaPlazo);
   document.getElementById('btn-cobrar-pos').addEventListener('click', procesarCobro);
   document.getElementById('btn-vaciar-carrito').addEventListener('click', function () {
     if (carrito.length === 0) return;

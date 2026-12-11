@@ -4,6 +4,7 @@ require_once __DIR__ . '/Tenant.php';
 require_once __DIR__ . '/ReportDateRange.php';
 
 require_once __DIR__ . '/UnidadManejo.php';
+require_once __DIR__ . '/../models/PlazoCredito.php';
 
 class ReportService {
     private Database $db;
@@ -25,7 +26,7 @@ class ReportService {
             'default' => 'c.fecha_registro'
         ],
         'ventas' => [
-            'select' => "v.id, v.folio, v.fecha_registro, COALESCE(c.nombre, 'Público en general') AS cliente, v.factura_metodo_pago, fp.nombre AS forma_pago, v.tipo_venta, v.total, CASE WHEN v.tipo_venta = 'credito' THEN GREATEST(v.total - COALESCE((SELECT SUM(a.monto) FROM abonos_venta a WHERE a.id_venta = v.id), 0), 0) ELSE 0 END AS saldo_pendiente, v.estatus_factura, v.estatus, CONCAT(u.nombre, ' ', u.apellido) AS cajero",
+            'select' => "v.id, v.folio, v.fecha_registro, COALESCE(c.nombre, 'Público en general') AS cliente, v.factura_metodo_pago, fp.nombre AS forma_pago, v.tipo_venta, v.plazo_valor, v.plazo_unidad, v.fecha_vencimiento, v.total, CASE WHEN v.tipo_venta = 'credito' THEN GREATEST(v.total - COALESCE((SELECT SUM(a.monto) FROM abonos_venta a WHERE a.id_venta = v.id), 0), 0) ELSE 0 END AS saldo_pendiente, v.estatus_factura, v.estatus, CONCAT(u.nombre, ' ', u.apellido) AS cajero",
             'from' => 'ventas v LEFT JOIN clientes c ON c.id = v.id_cliente LEFT JOIN vista_ventas_resumen_pago fp ON fp.id_venta = v.id AND fp.id_ferreteria = v.id_ferreteria AND fp.id_sucursal = v.id_sucursal LEFT JOIN usuarios u ON u.id = v.id_usuario',
             'scope' => 'v.id_ferreteria = :ferreteria AND v.id_sucursal = :sucursal', 'date' => 'v.fecha_registro',
             'search' => ['v.folio', 'c.nombre', 'fp.nombre', 'u.nombre', 'u.apellido'],
@@ -34,8 +35,8 @@ class ReportService {
                 'forma_pago' => ['', 'forma_venta'], 'tipo_venta' => ['v.tipo_venta =', 'equal'],
                 'estatus_factura' => ['v.estatus_factura =', 'equal'], 'estatus' => ['v.estatus =', 'equal']
             ],
-            'columns' => ['id' => 'ID', 'folio' => 'Folio', 'fecha_registro' => 'Fecha', 'cliente' => 'Cliente', 'forma_pago' => 'Forma de pago', 'tipo_venta' => 'Tipo de venta', 'total' => 'Total', 'saldo_pendiente' => 'Saldo pendiente', 'estatus_factura' => 'Factura', 'estatus' => 'Estatus', 'cajero' => 'Atendió'],
-            'sort' => ['id' => 'v.id', 'folio' => 'v.folio', 'fecha_registro' => 'v.fecha_registro', 'cliente' => 'c.nombre', 'forma_pago' => 'fp.nombre', 'tipo_venta' => 'v.tipo_venta', 'total' => 'v.total', 'saldo_pendiente' => 'saldo_pendiente', 'estatus_factura' => 'v.estatus_factura', 'estatus' => 'v.estatus', 'cajero' => 'u.nombre'],
+            'columns' => ['id' => 'ID', 'folio' => 'Folio', 'fecha_registro' => 'Fecha', 'cliente' => 'Cliente', 'forma_pago' => 'Forma de pago', 'tipo_venta' => 'Tipo de venta', 'fecha_vencimiento' => 'Vencimiento', 'total' => 'Total', 'saldo_pendiente' => 'Saldo pendiente', 'estatus_factura' => 'Factura', 'estatus' => 'Estatus', 'cajero' => 'Atendió'],
+            'sort' => ['id' => 'v.id', 'folio' => 'v.folio', 'fecha_registro' => 'v.fecha_registro', 'cliente' => 'c.nombre', 'forma_pago' => 'fp.nombre', 'tipo_venta' => 'v.tipo_venta', 'fecha_vencimiento' => 'v.fecha_vencimiento', 'total' => 'v.total', 'saldo_pendiente' => 'saldo_pendiente', 'estatus_factura' => 'v.estatus_factura', 'estatus' => 'v.estatus', 'cajero' => 'u.nombre'],
             'default' => 'v.fecha_registro'
         ],
         'compras' => [
@@ -141,6 +142,10 @@ class ReportService {
                 $row = array_merge($row, UnidadManejo::convertir($row['existencia'], $row, $unidades, true));
             }
             unset($row);
+        }
+        if ($module === 'ventas') {
+            // Plazo legible y días para vencer (con la zona horaria de la app, no la de MySQL).
+            $rows = array_map([PlazoCredito::class, 'decorarVenta'], $rows);
         }
         return ['draw' => (int)($request['draw'] ?? 1), 'recordsTotal' => $total, 'recordsFiltered' => $filtered, 'data' => $rows];
     }

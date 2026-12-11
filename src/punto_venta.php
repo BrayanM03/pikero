@@ -110,6 +110,18 @@ include "vistas/general/header.php";
                                         <small class="text-muted">Puede dejarse en cero y cobrarse después desde el historial.</small>
                                     </div>
 
+                                    <div class="mb-3 d-none" id="bloque-plazo-credito">
+                                        <label class="form-label fw-bold" for="pos-plazo-credito">Plazo de pago</label>
+                                        <select id="pos-plazo-credito" class="form-select"></select>
+                                        <div class="mt-2 d-none" id="bloque-plazo-personalizado">
+                                            <div class="input-group">
+                                                <input type="number" min="1" max="365" step="1" id="pos-plazo-dias" class="form-control" placeholder="Número de días">
+                                                <span class="input-group-text">días</span>
+                                            </div>
+                                        </div>
+                                        <small class="text-muted d-block mt-1" id="pos-plazo-vencimiento"></small>
+                                    </div>
+
                                     <div class="p-3 bg-light rounded-3 mb-3 border">
                                         <div class="d-flex justify-content-between mb-2">
                                             <span class="text-muted">Artículos:</span>

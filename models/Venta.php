@@ -11,6 +11,7 @@ require_once __DIR__ . '/../services/CfdiConceptEditor.php';
 use App\Services\CfdiConceptEditor; // Ajusta el namespace según corresponda a tu estructura
 
 require_once __DIR__ . '/FormaPago.php';
+require_once __DIR__ . '/PlazoCredito.php';
 
 class Venta extends Datatable
 {
@@ -63,7 +64,7 @@ class Venta extends Datatable
         $length = (int)$length;
         $sql .= " ORDER BY {$orderColumn} {$orderDir} LIMIT {$start}, {$length}";
 
-        return $this->db->select($sql, $params);
+        return array_map([PlazoCredito::class, 'decorarVenta'], $this->db->select($sql, $params));
     }
 
     public function contar($id_filtro): int
@@ -229,6 +230,7 @@ class Venta extends Datatable
         }
         $venta[0]['total_pagado'] = round($total_pagado, 2);
         $venta[0]['saldo_pendiente'] = max(0, round((float)$venta[0]['total'] - $total_pagado, 2));
+        $venta[0] = PlazoCredito::decorarVenta($venta[0]);
 
         $formas_pago = (new FormaPago($this->db, $this->id_ferreteria))->opciones();
 
@@ -450,7 +452,20 @@ class Venta extends Datatable
         if (!$this->fecha->esFechaValida($nueva_fecha)) return ['estatus' => false, 'mensaje' => 'La nueva fecha no tiene un formato válido'];
 
         try {
-            $this->db->update('ventas', ['fecha_registro' => $nueva_fecha], 'id = ?', [$id_venta]);
+            $cambios = ['fecha_registro' => $nueva_fecha];
+            // El plazo cuenta desde la fecha de la venta: si cambia, el vencimiento se recalcula.
+            $plazo = $this->db->select(
+                "SELECT plazo_valor, plazo_unidad FROM ventas WHERE id = ? AND tipo_venta = 'credito' AND plazo_valor IS NOT NULL",
+                [$id_venta]
+            );
+            if (!empty($plazo)) {
+                $cambios['fecha_vencimiento'] = PlazoCredito::calcularVencimiento(
+                    $nueva_fecha,
+                    (int)$plazo[0]['plazo_valor'],
+                    (string)$plazo[0]['plazo_unidad']
+                );
+            }
+            $this->db->update('ventas', $cambios, 'id = ?', [$id_venta]);
             return ['estatus' => true, 'mensaje' => 'Fecha de venta actualizada correctamente'];
         } catch (Throwable $exception) {
             return ['estatus' => false, 'mensaje' => 'No se pudo actualizar la fecha de venta'];

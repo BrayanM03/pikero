@@ -6,6 +6,7 @@ require_once __DIR__ . '/../utils/Tenant.php';
 require_once __DIR__ . '/../utils/UnidadManejo.php';
 
 require_once __DIR__ . '/FormaPago.php';
+require_once __DIR__ . '/PlazoCredito.php';
 
 class PuntoVenta
 {
@@ -66,6 +67,14 @@ class PuntoVenta
             }
             if ($abono_inicial < 0) {
                 return ['estatus' => false, 'mensaje' => 'El abono inicial no puede ser negativo'];
+            }
+            $resPlazo = (new PlazoCredito($this->db))->resolver(
+                (int)($datosVenta['id_plazo_credito'] ?? 0),
+                $datosVenta['plazo_dias_personalizado'] ?? null,
+                $fecha_venta
+            );
+            if (!$resPlazo['estatus']) {
+                return $resPlazo;
             }
         }
 
@@ -423,6 +432,10 @@ class PuntoVenta
                 'costo' => $costo_total_venta,
                 'utilidad' => $utilidad_total,
                 'tipo_venta' => $tipo_venta,
+                'id_plazo_credito' => $resPlazo['id_plazo'] ?? null,
+                'plazo_valor' => $resPlazo['valor'] ?? null,
+                'plazo_unidad' => $resPlazo['unidad'] ?? null,
+                'fecha_vencimiento' => $resPlazo['fecha_vencimiento'] ?? null,
                 'estatus' => $estatus_venta,
                 'fecha_registro' => $fecha_venta
             ]);
@@ -538,6 +551,8 @@ class PuntoVenta
                 'tipo_venta' => $tipo_venta,
                 'abono_inicial' => $abono_inicial,
                 'saldo' => $total - $abono_inicial,
+                'plazo_etiqueta' => $resPlazo['etiqueta'] ?? null,
+                'fecha_vencimiento' => $resPlazo['fecha_vencimiento'] ?? null,
                 'items' => $itemsValidados,
                 'pagos' => $pagos,
                 'tipo_reporte' => $this->tipo_reporte
