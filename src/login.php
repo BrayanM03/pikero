@@ -130,9 +130,8 @@
         </div>
 
         <div class="glass-card animate__animated animate__zoomIn">
-            <div class="text-center mb-4">
-                <img src="<?php echo STATIC_URL; ?>img/logo_pajaro.png" alt="Pikero" class="bird-mark" />
-                <img src="<?php echo STATIC_URL; ?>img/titulo_logo.png" alt="Pikero Logo" class="brand-logo img-fluid" width="220" />
+            <div class="text-center">
+                <img src="<?php echo STATIC_URL; ?>img/Logo_oficial.png" alt="Pikero" class="brand-logo img-fluid" width="220" />
             </div>
 
             <form id="login-form">
